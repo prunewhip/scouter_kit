@@ -172,6 +172,34 @@ JNIEXPORT jint JNICALL Java_scouterkit_ssh_LlmNative_count(JNIEnv *env, jobject,
   return static_cast<jint>(tokenize(h->vocab, bytes(env, text), false, true).size());
 }
 
+// A system and a user message in the model's own chat format (its GGUF's template, as llama.cpp's built-in list
+// knows it), the assistant's turn opened. Null when the model has no template llama.cpp can apply. A leading
+// begin-of-text marker is left out when tokenizing adds one (generate would read it twice).
+JNIEXPORT jbyteArray JNICALL Java_scouterkit_ssh_LlmNative_template(JNIEnv *env, jobject, jlong handle, jbyteArray system,
+                                                                    jbyteArray user) {
+  auto *h = reinterpret_cast<Llm *>(handle);
+  if (!h || h->embed) return nullptr;
+  const char *tmpl = llama_model_chat_template(h->model, nullptr);
+  if (!tmpl) return nullptr;
+  std::string s = bytes(env, system), u = bytes(env, user);
+  llama_chat_message msgs[2] = {{"system", s.c_str()}, {"user", u.c_str()}};
+  std::vector<char> buf(s.size() + u.size() + 1024);
+  int32_t n = llama_chat_apply_template(tmpl, msgs, 2, true, buf.data(), static_cast<int32_t>(buf.size()));
+  if (n > static_cast<int32_t>(buf.size())) {
+    buf.resize(static_cast<size_t>(n));
+    n = llama_chat_apply_template(tmpl, msgs, 2, true, buf.data(), static_cast<int32_t>(buf.size()));
+  }
+  if (n < 0 || n > static_cast<int32_t>(buf.size())) return nullptr;
+  std::string out(buf.data(), static_cast<size_t>(n));
+  const llama_token b = llama_vocab_bos(h->vocab);
+  if (b != LLAMA_TOKEN_NULL && llama_vocab_get_add_bos(h->vocab)) {
+    const char *bos = llama_vocab_get_text(h->vocab, b);
+    size_t len = bos ? std::strlen(bos) : 0;
+    if (len > 0 && out.compare(0, len, bos) == 0) out.erase(0, len);
+  }
+  return jbytes(env, out);
+}
+
 // Continues a prompt (UTF-8, with the model's chat markers in it): at most max_tokens, sampled at temp with min_p
 // and a mild repetition penalty (greedy at temp 0). sink.piece(byte[]) gets each piece as it comes (false: stop).
 // The whole answer, UTF-8; empty if the prompt did not fit or failed.

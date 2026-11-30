@@ -33,13 +33,15 @@ object LlmNative {
     external fun stop(h: Long)
     external fun count(h: Long, text: ByteArray): Int
     external fun generate(h: Long, prompt: ByteArray, maxTokens: Int, temp: Float, minP: Float, sink: Sink?): ByteArray
+    external fun template(h: Long, system: ByteArray, user: ByteArray): ByteArray? // the model's own chat format, null none
     external fun embed(h: Long, text: ByteArray): FloatArray?
 }
 
 object LlmModels {
     // role: "quick" (fast answers, titles, action items), "deep" (summaries, questions across days), "embed".
+    // path: a file of its own (LlmCheck's test files), else the downloaded part in dir().
     class Model(val id: String, val name: String, val about: String, val role: String, val ctx: Int, val thinks: Boolean,
-                val part: VoiceModel.Part)
+                val part: VoiceModel.Part, val path: String? = null)
 
     private fun hf(repo: String, rev: String, file: String) = "https://huggingface.co/$repo/resolve/$rev/$file"
 
@@ -71,7 +73,7 @@ object LlmModels {
     @Volatile var problem: String? = null
 
     fun dir(c: Context) = File(c.filesDir, "models")
-    fun file(c: Context, m: Model) = File(dir(c), m.part.name)
+    fun file(c: Context, m: Model) = m.path?.let { File(it) } ?: File(dir(c), m.part.name)
     fun ready(c: Context, m: Model) = file(c, m).length() == m.part.size
 
     fun download(c: Context, m: Model): String? {
@@ -116,7 +118,14 @@ object Llm {
 
     private fun lock(id: String) = synchronized(locks) { locks.getOrPut(id) { Any() } }
 
-    private fun idleMs(m: LlmModels.Model) = if (m.id == LlmModels.BIG.id || m.id == LlmModels.MID.id) 3 * 60_000L else 10 * 60_000L
+    // The big ones (the 2.6B and up) after 3 minutes, the small ones after 10.
+    private fun idleMs(m: LlmModels.Model) = if (m.part.size > 1_200_000_000L) 3 * 60_000L else 10 * 60_000L
+
+    // For LlmCheck: the last call's work per model (LlmNative.timings), each model's last load time, and the
+    // processor to use while it runs (null: as set on the AI models page).
+    val lastTimings = java.util.concurrent.ConcurrentHashMap<String, LongArray>()
+    val loadMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    @Volatile var forceGpu: Boolean? = null
 
     // ------------------------------------------------ Vox thinking: Listen waits, the model gets the phone
 
@@ -152,7 +161,8 @@ object Llm {
 
     // Where a model runs: the GPU when there is one and it is allowed (and the model has not failed there), else
     // the CPU.
-    fun onGpu(c: Context, m: LlmModels.Model) = m.role != "embed" && Settings(c).llmGpu && !gpuFailed(c, m) && gpu(c).isNotEmpty()
+    fun onGpu(c: Context, m: LlmModels.Model) = m.role != "embed" && (forceGpu ?: Settings(c).llmGpu) && !gpuFailed(c, m) &&
+        gpu(c).isNotEmpty()
 
     private fun gpuPrefs(c: Context) = c.getSharedPreferences("llm_gpu", Context.MODE_PRIVATE)
     fun gpuFailed(c: Context, m: LlmModels.Model) = gpuPrefs(c).getBoolean(m.id, false)
@@ -211,6 +221,7 @@ object Llm {
             Log.w(ScouterService.TAG, "llm: ${m.name} did not load")
             return null
         }
+        loadMs[m.id] = System.currentTimeMillis() - t0
         Log.i(ScouterService.TAG, "llm: ${m.name} loaded in ${System.currentTimeMillis() - t0} ms" +
             if (gpuLayers > 0) " on the GPU (${gpu(c)})" else " on the CPU")
         val l = Loaded(m, h, System.currentTimeMillis())
@@ -266,7 +277,11 @@ object Llm {
     private fun chatOnce(c: Context, m: LlmModels.Model, system: String, user: String, maxTokens: Int, temp: Float,
                          onText: ((String) -> Unit)?): Pair<String?, Boolean> = synchronized(lock(m.id)) {
         val l = get(c, m) ?: return null to false
-        val prompt = "<|im_start|>system\n$system<|im_end|>\n<|im_start|>user\n$user<|im_end|>\n<|im_start|>assistant\n"
+        // LFM2.5's ChatML; a test file in its own format (its GGUF's template) when llama.cpp knows it.
+        val own = if (m.path == null) null else runCatching {
+            LlmNative.template(l.handle, system.toByteArray(), user.toByteArray())?.let { String(it, Charsets.UTF_8) }
+        }.getOrNull()
+        val prompt = own ?: "<|im_start|>system\n$system<|im_end|>\n<|im_start|>user\n$user<|im_end|>\n<|im_start|>assistant\n"
         val acc = java.io.ByteArrayOutputStream()
         val sink = object : LlmNative.Sink {
             override fun piece(b: ByteArray): Boolean {
@@ -278,6 +293,7 @@ object Llm {
         val out = LlmNative.generate(l.handle, prompt.toByteArray(), maxTokens, temp, 0.15f, sink)
         l.used = System.currentTimeMillis()
         val t = runCatching { LlmNative.timings(l.handle) }.getOrDefault(LongArray(6))
+        lastTimings[m.id] = t
         val text = String(out, Charsets.UTF_8)
         val shown = visible(text).trim()
         // What it did, for the log: where, how much, how fast, what came out.
@@ -285,7 +301,7 @@ object Llm {
         Log.i(ScouterService.TAG, "llm: ${m.name} (${if (onGpu(c, m)) "GPU" else "CPU"}): read ${t[0]} tokens in ${t[1] / 1000} ms " +
             "(${rate(t[0], t[1])}/s), wrote ${t[2]} in ${t[3] / 1000} ms (${rate(t[2], t[3])}/s); answer ${shown.length} chars" +
             if (t[4] != 0L) ", error ${t[4]} (code ${t[5]})" else "")
-        if (t[4] == 0L) runCatching { learn(c, m, t) }
+        if (t[4] == 0L && m.path == null) runCatching { learn(c, m, t) }
         if (t[4] == 1L) return null to false // the prompt did not fit
         // Broken: an error, nothing written, or the same few characters over and over (bad numbers on a GPU).
         val junk = shown.length >= 40 && shown.toSet().size <= 3

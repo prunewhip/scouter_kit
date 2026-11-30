@@ -123,7 +123,7 @@ object Search {
 
     // ------------------------------------------------ asking
 
-    private const val SYSTEM = "You answer questions about the user's own conversations, using only the transcript " +
+    internal const val SYSTEM = "You answer questions about the user's own conversations, using only the transcript " +
         "lines given (time, who, words; \"You\" is the user). Answer briefly and plainly, naming who said it and " +
         "when. If the lines do not say, answer that they do not. Never invent lines."
 

@@ -87,9 +87,8 @@ object Meetings {
         val lines = rows(c, now - 5 * 60_000, now + 1)
         if (lines.isEmpty()) return "Nothing was said in the last 5 minutes."
         val m = LlmModels.QUICK.takeIf { LlmModels.ready(c, it) } ?: LlmModels.deep(c) ?: return null
-        return Llm.chat(c, m, "You catch someone up on a conversation they half missed. At most three short lines: " +
-            "what is being discussed, what was just decided or asked, anything asked of \"You\". Names, no filler.",
-            lines.takeLast(120).joinToString("\n"), maxTokens = if (m.thinks) 800 else 160, onText = onText)
+        return Llm.chat(c, m, CATCH_UP, lines.takeLast(120).joinToString("\n"), maxTokens = if (m.thinks) 800 else 160,
+            onText = onText)
     }
 
     // A question about this meeting only (its lines).
@@ -105,14 +104,19 @@ object Meetings {
             picked += l
             size += l.length + 1
         }
-        return Llm.chat(c, model, "You answer questions about the meeting in progress from its transcript lines. Brief, " +
-            "plain, with names and times; if the lines do not say, say so.", "Meeting: ${m.title}\n\n" +
+        return Llm.chat(c, model, ASK, "Meeting: ${m.title}\n\n" +
             picked.reversed().joinToString("\n") + "\n\nQuestion: $q", maxTokens = if (model.thinks) 1200 else 400, onText = onText)
     }
 
+    // The prompts (LlmCheck tries the models on them too).
+    internal const val CATCH_UP = "You catch someone up on a conversation they half missed. At most three short lines: " +
+        "what is being discussed, what was just decided or asked, anything asked of \"You\". Names, no filler."
+    internal const val ASK = "You answer questions about the meeting in progress from its transcript lines. Brief, " +
+        "plain, with names and times; if the lines do not say, say so."
+
     // ------------------------------------------------ the notes
 
-    private const val NOTES = "You write meeting notes from a transcript (lines: [time] who: words; \"You\" is the " +
+    internal const val NOTES = "You write meeting notes from a transcript (lines: [time] who: words; \"You\" is the " +
         "user). Write exactly these sections, plain text, no other text:\nSUMMARY: 3-6 sentences.\nDECISIONS: one per " +
         "line starting with \"- \", or \"- none\".\nACTION ITEMS: one per line, \"- who: what (by when, if said)\", or " +
         "\"- none\".\nOPEN QUESTIONS: one per line starting with \"- \", or \"- none\".\nOnly what the lines say; never invent."

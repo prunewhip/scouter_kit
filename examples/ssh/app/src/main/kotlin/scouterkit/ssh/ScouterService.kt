@@ -528,6 +528,30 @@ class ScouterService : Service() {
         }
     }
 
+    // Checks over adb, nothing exported (dumpsys needs the shell's DUMP permission); quick, on the main thread:
+    //   adb shell dumpsys activity service <app>/scouterkit.ssh.ScouterService [state | llm ...]
+    // llm: the language model check (LlmCheck.command: start [cpu|gpu|both] [names], status, stop, report).
+    override fun dump(fd: java.io.FileDescriptor?, writer: java.io.PrintWriter?, args: Array<out String>?) {
+        val w = writer ?: return
+        val a = args?.toList() ?: emptyList()
+        try {
+            when (a.firstOrNull()) {
+                "llm" -> w.println(LlmCheck.command(this, a.drop(1)))
+                else -> {
+                    w.println("Vox ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}): glasses ${Session.glasses}, " +
+                        "showing '${Session.showing}', source '${Session.source}', display ${if (Session.blank) "off" else "on"}, " +
+                        "battery ${Session.battery.joinToString(",")}")
+                    w.println("language models: " + (if (LlmModels.usable()) "usable" else "not usable") + ", check " +
+                        (if (LlmCheck.running) LlmCheck.status else "idle"))
+                    w.println("args: state | llm start [cpu|gpu|both] [names...] | llm status | llm stop | llm report")
+                }
+            }
+        } catch (e: Exception) {
+            w.println("failed: $e")
+        }
+        w.flush()
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // Android 14+ refuses a connectedDevice service without its runtime prerequisite (Bluetooth), and 12+ one
         // started from the background without an exemption (keyer's association): then no service.
