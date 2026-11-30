@@ -83,9 +83,11 @@ class ListenDb private constructor(context: Context) : SQLiteOpenHelper(context,
         db.beginTransaction()
         try {
             var conv = -1L
-            // The conversation this moment belongs to (lines may come out of order while catching up).
-            db.rawQuery("SELECT id FROM conversations WHERE started - ? <= ? AND ended + ? >= ? ORDER BY ended DESC LIMIT 1",
-                arrayOf(GAP_MS.toString(), start.toString(), GAP_MS.toString(), start.toString())).use { c ->
+            // The conversation this moment belongs to (lines may come out of order while catching up). The numbers
+            // go in the SQL itself: bound arguments are text, and SQLite orders every number before every text, so
+            // "ended + ? >= ?" was never true and each line started a conversation of its own (0.73 to 1.33).
+            db.rawQuery("SELECT id FROM conversations WHERE started - $GAP_MS <= $start AND ended + $GAP_MS >= $start " +
+                "ORDER BY ended DESC LIMIT 1", null).use { c ->
                 if (c.moveToFirst()) conv = c.getLong(0)
             }
             if (conv < 0) conv = db.insert("conversations", null, ContentValues().apply {

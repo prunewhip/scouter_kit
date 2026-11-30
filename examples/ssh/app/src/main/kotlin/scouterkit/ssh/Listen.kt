@@ -344,7 +344,13 @@ object Listen {
                     if (r.total - p[1] < 24000) continue
                     it.remove()
                     val covered = mains.sumOf { q -> max(0L, min(q[1], p[1]) - max(q[0], p[0])) }
-                    if (covered < (p[1] - p[0]) * 0.3) emit(p[0], p[1], true)
+                    if (covered < (p[1] - p[0]) * 0.3) {
+                        // Logged to find why real transcripts show quiet lines repeating ones already written.
+                        Log.i(ScouterService.TAG, "listen: quiet phrase ${(p[1] - p[0]) / 1600 / 10.0} s, " +
+                            "${covered * 100 / max(1L, p[1] - p[0])}% heard by the first detector, ${mains.size} of its phrases " +
+                            "kept, it hears speech now: ${m.isSpeechDetected()}")
+                        emit(p[0], p[1], true)
+                    }
                 }
                 while (mains.isNotEmpty() && r.total - mains.first()[1] > 16000L * 60) mains.removeFirst()
                 if (now - lastLevel > 1000) {
