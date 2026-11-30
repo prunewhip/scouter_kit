@@ -108,7 +108,7 @@ class LearnActivity : Activity() {
     private fun eyebrow(label: String) = text(label.uppercase(), 11.5f, Ui.ACCENT, Ui.BOLD).apply { letterSpacing = 0.16f }
 
     private fun heroCard() = card().apply {
-        background = rounded(0xFF0E1D21.toInt(), dp(26).toFloat(), dp(1), 0x665EEAD4)
+        background = rounded(0xFF0B1A2E.toInt(), dp(26).toFloat(), 1, 0x660A84FF)
         setPadding(dp(20), dp(20), dp(20), dp(20))
     }
 
@@ -250,9 +250,9 @@ class LearnActivity : Activity() {
         val right = s.revealed && i == q.answer
         val wrong = s.revealed && i == s.picked && i != q.answer
         val tint = when {
-            right -> rounded(0x2634D399, dp(18).toFloat(), dp(2), Ui.GOOD)
-            wrong -> rounded(0x26F87171, dp(18).toFloat(), dp(2), Ui.BAD)
-            else -> rounded(Ui.RAISED, dp(18).toFloat(), dp(1), Ui.STROKE)
+            right -> rounded(0x2630D158, dp(18).toFloat(), dp(2), Ui.GOOD)
+            wrong -> rounded(0x26FF453A, dp(18).toFloat(), dp(2), Ui.BAD)
+            else -> rounded(Ui.RAISED, dp(18).toFloat())
         }
         return LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -274,7 +274,7 @@ class LearnActivity : Activity() {
 
     private fun tile(value: String, label: String) = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        background = rounded(Ui.SURFACE, dp(20).toFloat(), dp(1), Ui.STROKE)
+        background = rounded(Ui.SURFACE, dp(20).toFloat())
         setPadding(dp(14), dp(14), dp(14), dp(14))
         addView(text(value, 22f, Ui.TEXT, Ui.BLACK))
         addView(text(label, 12f, Ui.MUTED))

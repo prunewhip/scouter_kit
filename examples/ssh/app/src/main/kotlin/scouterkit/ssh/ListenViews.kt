@@ -18,8 +18,9 @@ import kotlin.math.sin
 // seconds of sound against the room's level), stat tiles, talk-share bars, speaker avatars and colours.
 object ListenLook {
     // One colour per speaker, the same everywhere: You in the accent, the others from a palette by name.
-    private val PALETTE = intArrayOf(0xFF818CF8.toInt(), 0xFFF472B6.toInt(), 0xFFFBBF24.toInt(), 0xFF60A5FA.toInt(),
-        0xFF34D399.toInt(), 0xFFF87171.toInt(), 0xFFA78BFA.toInt(), 0xFFFB923C.toInt())
+    // Apple's system colours (dark): indigo, pink, yellow, blue, green, red, purple, orange.
+    private val PALETTE = intArrayOf(0xFF5E5CE6.toInt(), 0xFFFF375F.toInt(), 0xFFFFD60A.toInt(), 0xFF0A84FF.toInt(),
+        0xFF30D158.toInt(), 0xFFFF453A.toInt(), 0xFFBF5AF2.toInt(), 0xFFFF9F0A.toInt())
 
     fun color(name: String): Int = when {
         name.isEmpty() -> Ui.MUTED
@@ -41,7 +42,7 @@ object ListenLook {
     fun Context.tile(): Pair<LinearLayout, TextView> {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = rounded(Ui.RAISED, dp(16).toFloat(), dp(1), Ui.STROKE)
+            background = rounded(Ui.RAISED, dp(16).toFloat())
             setPadding(dp(10), dp(10), dp(10), dp(10))
         }
         val value = text("–", 20f, Ui.TEXT, Ui.BLACK)

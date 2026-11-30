@@ -293,7 +293,7 @@ class ListenActivity : Activity(), HearingCheck.Ui {
         val live = settings.listenSpeed == "live" || (settings.listenSpeed == "auto" && Listen.speed == "live")
         speedPill.text = if (!on) "OFF" else if (live) "● LIVE" else "ECO"
         speedPill.setTextColor(if (on && live) Ui.ON_ACCENT else Ui.TEXT)
-        speedPill.background = if (on && live) accentGradient(dp(12).toFloat()) else rounded(Ui.RAISED, dp(12).toFloat(), dp(1), Ui.STROKE)
+        speedPill.background = if (on && live) accentGradient(dp(12).toFloat()) else rounded(Ui.RAISED, dp(12).toFloat())
     }
 
     private fun micAllowed() = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -382,7 +382,7 @@ class ListenActivity : Activity(), HearingCheck.Ui {
             else -> "Listening"
         }
         nowText.setTextColor(if (talking) Ui.ACCENT else Ui.MUTED)
-        nowBar.background = rounded(Ui.SURFACE, dp(18).toFloat(), dp(1), if (talking) Ui.ACCENT else Ui.STROKE)
+        nowBar.background = rounded(Ui.SURFACE, dp(18).toFloat(), dp(1), if (talking) Ui.ACCENT else 0)
     }
 
     // Today's lines: new ones are added at the bottom (the view follows them while it is at the bottom); names that
@@ -463,7 +463,7 @@ class ListenActivity : Activity(), HearingCheck.Ui {
         }
         lastAt = l.start
         val bubble = column().apply {
-            background = rounded(Ui.SURFACE, dp(16).toFloat(), dp(1), Ui.STROKE)
+            background = rounded(Ui.SURFACE, dp(16).toFloat())
             setPadding(dp(12), dp(8), dp(12), dp(8))
         }
         bubble.addView(text(l.text, 15.5f, if (l.quiet) Ui.MUTED else Ui.TEXT))
@@ -725,7 +725,7 @@ class ListenActivity : Activity(), HearingCheck.Ui {
             setTextColor(Ui.TEXT)
             setHintTextColor(Ui.FAINT)
             textSize = 15.5f
-            background = rounded(Ui.RAISED, dp(22).toFloat(), dp(1), Ui.STROKE)
+            background = rounded(Ui.RAISED, dp(22).toFloat())
             setPadding(dp(16), dp(12), dp(16), dp(12))
             maxLines = 4
             imeOptions = EditorInfo.IME_ACTION_SEND
@@ -794,7 +794,7 @@ class ListenActivity : Activity(), HearingCheck.Ui {
                         "Any decisions made this week?", "What was talked about yesterday?")
                     people.firstOrNull()?.let { ideas.add(2, "What did $it talk about today?") }
                     for (q in ideas) sug.addView(text(q, 14.5f, Ui.TEXT).apply {
-                        background = rounded(Ui.SURFACE, dp(16).toFloat(), dp(1), Ui.STROKE)
+                        background = rounded(Ui.SURFACE, dp(16).toFloat())
                         setPadding(dp(14), dp(10), dp(14), dp(10))
                         isClickable = true
                         setOnClickListener { askInput.setText(q); send() }
@@ -842,7 +842,7 @@ class ListenActivity : Activity(), HearingCheck.Ui {
                 visibility = View.GONE
                 setTextIsSelectable(true)
                 setPadding(dp(10), dp(8), dp(10), dp(8))
-                background = rounded(Ui.SURFACE, dp(12).toFloat(), dp(1), Ui.STROKE)
+                background = rounded(Ui.SURFACE, dp(12).toFloat())
             }
             val chips = mutableListOf<View>(
                 chip("Double-check", false) { recheck(m) },
@@ -1103,7 +1103,7 @@ class ListenActivity : Activity(), HearingCheck.Ui {
             "Who: anyone, me, not me, or a name.", 12.5f, Ui.FAINT).apply { setPadding(dp(4), 0, dp(4), dp(6)) })
         for (r in Automations.rules(this)) {
             val row = card()
-            row.background = rounded(Ui.SURFACE, dp(20).toFloat(), dp(1), if (r.on) Ui.ACCENT else Ui.STROKE)
+            row.background = rounded(Ui.SURFACE, dp(20).toFloat(), dp(1), if (r.on) Ui.ACCENT else 0)
             row.addToggle(toggle(r.name, r.summary(), r.on) { on ->
                 r.on = on
                 Automations.save(this, Automations.rules(this))
@@ -1222,7 +1222,7 @@ class ListenActivity : Activity(), HearingCheck.Ui {
                          onDownload: () -> Unit, onDelete: () -> Unit): View {
         fun gb(bytes: Long) = if (bytes >= 1_000_000_000) "%.1f GB".format(Locale.US, bytes / 1e9) else "${bytes / 1_000_000} MB"
         val r = card()
-        r.background = rounded(Ui.SURFACE, dp(20).toFloat(), dp(1), if (ready) Ui.ACCENT else Ui.STROKE)
+        r.background = rounded(Ui.SURFACE, dp(20).toFloat(), dp(1), if (ready) Ui.ACCENT else 0)
         val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         val t = column()
         t.addView(text(name, 15.5f, Ui.TEXT, Ui.BOLD))

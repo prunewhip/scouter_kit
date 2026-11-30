@@ -308,10 +308,9 @@ object Listen {
                 val g = 10f.pow(gainDb / 20f)
                 for (i in 0 until n) {
                     window[fill++] = boosted(block[i], g)
-                    if (fill == window.size) {
-                        val w = window.copyOf()
-                        m.acceptWaveform(w)
-                        second?.acceptWaveform(w)
+                    if (fill == window.size) { // the detectors copy it in at once: no copy of our own
+                        m.acceptWaveform(window)
+                        second?.acceptWaveform(window)
                         fill = 0
                     }
                 }

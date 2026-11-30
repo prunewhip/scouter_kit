@@ -171,15 +171,18 @@ class MainActivity : Activity() {
         settings.servers() // the server from before saved servers becomes the first one
         Shortcuts.update(this)
         window.statusBarColor = Ui.BG
-        window.navigationBarColor = Ui.SURFACE
+        window.navigationBarColor = Ui.BG // the tab bar floats: black under it, as the pages
         window.decorView.setBackgroundColor(Ui.BG)
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Ui.BG)
-        }
+        // The pages, and the tab bar floating over their bottom as a glass capsule (the pages scroll under it).
+        val root = FrameLayout(this).apply { setBackgroundColor(Ui.BG) }
         content = FrameLayout(this)
-        root.addView(content, lp(h = 0, weight = 1f))
-        root.addView(tabBar(), lp())
+        root.addView(content, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        root.addView(tabBar(), FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM).apply {
+            leftMargin = dp(10)
+            rightMargin = dp(10)
+            bottomMargin = dp(8)
+        })
         setContentView(root)
         pages += homePage(settings)
         pages += screenPage(settings)
@@ -198,7 +201,7 @@ class MainActivity : Activity() {
     private fun scrollPage(): Pair<ScrollView, LinearLayout> {
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(18), dp(18), dp(28))
+            setPadding(dp(18), dp(18), dp(18), dp(28 + TAB_ROOM_DP)) // the end clears the floating tab bar
         }
         val scroll = ScrollView(this).apply {
             setBackgroundColor(Ui.BG)
@@ -208,42 +211,44 @@ class MainActivity : Activity() {
         return scroll to column
     }
 
-    // The tabs at the bottom: an icon in a pill (lit when chosen) and its name; Settings opens its own screen.
+    // The tabs: a floating glass capsule, each an icon over its name, the chosen one on a soft light capsule (as
+    // Apple's tab bars); Settings opens its own screen.
     private fun tabBar(): View {
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setBackgroundColor(Ui.SURFACE)
-            setPadding(dp(6), dp(8), dp(6), dp(10))
+            background = glass(dp(34).toFloat())
+            setPadding(dp(5), dp(5), dp(5), dp(5))
+            elevation = dp(12).toFloat()
         }
         val items = listOf("glasses" to "Glasses", "screen" to "Screen", "terminal" to "Terminal", "mic" to "Voice",
             "tv" to "TV", "headphones" to "Podcasts", "gear" to "Settings")
         for ((i, item) in items.withIndex()) {
             val (icon, name) = item
-            val cell = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER_HORIZONTAL
+            // pill: the whole tab (its light capsule while chosen); inside, the icon over the name.
+            val pill = FrameLayout(this).apply {
                 setOnClickListener {
                     it.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
                     if (i == items.size - 1) startActivity(Intent(this@MainActivity, SettingsActivity::class.java)) else selectTab(i)
                 }
             }
-            val pill = FrameLayout(this)
+            val cell = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                setPadding(0, dp(6), 0, dp(5))
+            }
             val glyph = IconView(this, icon, 22, Ui.MUTED)
-            pill.addView(glyph, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
-            cell.addView(pill, LinearLayout.LayoutParams(dp(50), dp(32)))
-            val label = text(name, 11f, Ui.MUTED, Ui.BOLD).apply {
+            cell.addView(glyph, lp(ViewGroup.LayoutParams.WRAP_CONTENT))
+            val label = text(name, 10f, Ui.MUTED, Ui.BOLD).apply {
                 gravity = Gravity.CENTER
                 maxLines = 1
+                letterSpacing = 0.01f
             }
-            cell.addView(label, lp(ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(4) })
+            cell.addView(label, lp(ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(3) })
+            pill.addView(cell, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
             tabItems += Triple(pill, glyph, label)
-            bar.addView(cell, lp(0, weight = 1f))
+            bar.addView(pill, lp(0, weight = 1f))
         }
-        return LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(View(context).apply { setBackgroundColor(Ui.STROKE) }, lp(h = 1))
-            addView(bar, lp())
-        }
+        return bar
     }
 
     private fun selectTab(i: Int, animate: Boolean = true) {
@@ -260,13 +265,13 @@ class MainActivity : Activity() {
         for ((k, item) in tabItems.withIndex()) {
             val (pill, glyph, label) = item
             val on = k == tab
-            if (on && animate && was != tab) pill.apply { // the chosen tab's pill pops in
-                scaleX = 0.7f
-                scaleY = 0.7f
-                animate().scaleX(1f).scaleY(1f).setDuration(220).setInterpolator(android.view.animation.OvershootInterpolator(2.2f)).start()
+            if (on && animate && was != tab) pill.apply { // the chosen tab's capsule settles in, a little springy
+                scaleX = 0.86f
+                scaleY = 0.86f
+                animate().scaleX(1f).scaleY(1f).setDuration(260).setInterpolator(android.view.animation.OvershootInterpolator(1.6f)).start()
             }
-            pill.background = if (on) accentGradient(dp(16).toFloat()) else null
-            glyph.color = if (on) Ui.ON_ACCENT else Ui.MUTED
+            pill.background = if (on) rounded(0x2EFFFFFF, dp(30).toFloat()) else null
+            glyph.color = if (on) Ui.ACCENT else Ui.MUTED
             label.setTextColor(if (on) Ui.TEXT else Ui.MUTED)
         }
         getPreferences(MODE_PRIVATE).edit().putInt("tab", tab).apply()
@@ -331,7 +336,7 @@ class MainActivity : Activity() {
         // Find anything (Finder.kt).
         val findDisc = FrameLayout(this).apply {
             val r = dp(22).toFloat()
-            background = ripple(rounded(Ui.RAISED, r, dp(1), Ui.STROKE), r)
+            background = ripple(rounded(Ui.RAISED, r), r)
             setOnClickListener { find() }
             pressable(0.93f)
         }
@@ -510,7 +515,7 @@ class MainActivity : Activity() {
             val on = settings.screenInvertPct == v[0] && settings.screenGamma == v[1] && settings.screenContrast == v[2] &&
                 settings.screenThreshold == v[3]
             val r = dp(18).toFloat()
-            presetChips[i].background = ripple(if (on) accentGradient(r) else rounded(Ui.RAISED, r, dp(1), Ui.STROKE), r)
+            presetChips[i].background = ripple(if (on) accentGradient(r) else rounded(Ui.RAISED, r), r)
             presetChips[i].setTextColor(if (on) Ui.ON_ACCENT else Ui.TEXT)
         }
         fun lookPreset(v: IntArray) {
@@ -885,11 +890,9 @@ class MainActivity : Activity() {
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(0, dp(6), 0, dp(6))
             }
-            val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
             line.addView(Switch(this).apply {
                 isChecked = active
-                thumbTintList = android.content.res.ColorStateList(states, intArrayOf(Ui.ACCENT, 0xFFC9CED8.toInt()))
-                trackTintList = android.content.res.ColorStateList(states, intArrayOf(0x665EEAD4, Ui.STROKE))
+                appleSwitch(this)
                 setOnCheckedChangeListener { _, checked ->
                     save(lay.tabs, if (checked) on + Dashboard.Widget(type) else on.filter { it.type != type })
                 }
@@ -1242,12 +1245,12 @@ class MainActivity : Activity() {
         liveButton.visibility = if (VoiceModel.available && LiveModel.progress < 0) View.VISIBLE else View.GONE
         liveButton.text = if (live) "Delete" else "Download"
         val lr = dp(18).toFloat()
-        liveButton.background = ripple(if (live) rounded(Ui.RAISED, lr, dp(1), Ui.STROKE) else accentGradient(lr), lr)
+        liveButton.background = ripple(if (live) rounded(Ui.RAISED, lr) else accentGradient(lr), lr)
         liveButton.setTextColor(if (live) Ui.TEXT else Ui.ON_ACCENT)
         vcButton.text = if (Session.voiceControl) "Voice control off" else "Voice control on"
         modelButton.text = if (ready) "Delete" else "Download"
         val r = dp(18).toFloat()
-        modelButton.background = ripple(if (ready) rounded(Ui.RAISED, r, dp(1), Ui.STROKE) else accentGradient(r), r)
+        modelButton.background = ripple(if (ready) rounded(Ui.RAISED, r) else accentGradient(r), r)
         modelButton.setTextColor(if (ready) Ui.TEXT else Ui.ON_ACCENT)
         val tReady = TranslateModel.ready(this)
         translateModel?.text = when {
@@ -1260,7 +1263,7 @@ class MainActivity : Activity() {
         translateButton?.let { b ->
             b.visibility = if (VoiceModel.available && TranslateModel.progress < 0) View.VISIBLE else View.GONE
             b.text = if (tReady) "Delete" else "Download"
-            b.background = ripple(if (tReady) rounded(Ui.RAISED, r, dp(1), Ui.STROKE) else accentGradient(r), r)
+            b.background = ripple(if (tReady) rounded(Ui.RAISED, r) else accentGradient(r), r)
             b.setTextColor(if (tReady) Ui.TEXT else Ui.ON_ACCENT)
         }
         val car = when (Session.car) {
@@ -1290,7 +1293,7 @@ class MainActivity : Activity() {
         val listening = Session.listening
         if (micDisc.background == null || listening != (haloAnim != null)) {
             val d = dp(48).toFloat()
-            micDisc.background = ripple(if (listening) accentGradient(d) else rounded(Ui.RAISED, d, dp(1), Ui.STROKE), d)
+            micDisc.background = ripple(if (listening) accentGradient(d) else rounded(Ui.RAISED, d), d)
             micIcon.color = if (listening) Ui.ON_ACCENT else Ui.TEXT
         }
         if (listening && haloAnim == null) {
@@ -1580,7 +1583,7 @@ class MainActivity : Activity() {
         if (running != powerShown) {
             powerShown = running
             val r = dp(22).toFloat()
-            powerDisc.background = ripple(if (running) accentGradient(r) else rounded(Ui.RAISED, r, dp(1), Ui.STROKE), r)
+            powerDisc.background = ripple(if (running) accentGradient(r) else rounded(Ui.RAISED, r), r)
             powerIcon.color = if (running) Ui.ON_ACCENT else Ui.TEXT
         }
 
@@ -1723,7 +1726,7 @@ class MainActivity : Activity() {
             sharingShown = sharing
             shareChip.text = if (sharing) "Stop sharing" else "Share the phone's screen"
             val cr = dp(18).toFloat()
-            shareChip.background = ripple(if (sharing) rounded(0x1FF87171, cr, dp(1), 0x66F87171) else accentGradient(cr), cr)
+            shareChip.background = ripple(if (sharing) rounded(0x33FF453A, cr) else accentGradient(cr), cr)
             shareChip.setTextColor(if (sharing) Ui.BAD else Ui.ON_ACCENT)
         }
         if (batterySwitch.isChecked != settings.battery) batterySwitch.isChecked = settings.battery
@@ -1816,7 +1819,7 @@ class MainActivity : Activity() {
         val needs = checks.count { it.state == Ready.NEEDS_YOU }
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = rounded(Ui.SURFACE, dp(16).toFloat(), dp(1), Ui.STROKE)
+            background = rounded(Ui.SURFACE, dp(16).toFloat())
             setPadding(dp(14), dp(10), dp(14), dp(10))
             layoutParams = lp().apply { topMargin = dp(8) }
         }
@@ -2106,6 +2109,9 @@ class MainActivity : Activity() {
         if (intent.getStringExtra("open") == "encrypt") intent.getStringExtra("address")?.let { encrypt(it) }
         // The emulated flavour: --ei pitch 30 tilts both emulated arms' heads.
         if (intent.hasExtra("pitch")) for (arm in 0..1) Native.emulatedProperty(arm, Native.PROP_PITCH, intent.getIntExtra("pitch", 0))
+        // The screens one by one for tools/tour.sh: --ei tab N shows that tab, --es open settings the Settings screen.
+        if (intent.hasExtra("tab")) selectTab(intent.getIntExtra("tab", 0), animate = false)
+        if (intent.getStringExtra("open") == "settings") startActivity(Intent(this, SettingsActivity::class.java))
     }
 
     private fun addFromLink(uri: android.net.Uri) {
@@ -2302,5 +2308,6 @@ class MainActivity : Activity() {
         private const val OFF = "off"   // the display's switch
         private const val GLASS = 0xFF3CFF78.toInt() // the panel's green, for the glasses' view
         private const val CALENDAR_REQUEST = 9
+        private const val TAB_ROOM_DP = 84 // the floating tab bar's height and its margin, under each page's end
     }
 }

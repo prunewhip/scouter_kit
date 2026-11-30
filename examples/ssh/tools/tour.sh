@@ -1,0 +1,57 @@
+#!/bin/bash
+# Vox's screens as PNGs, from an Android emulator (CI) or a phone over adb: the emulated flavour's debug APK (two
+# emulated arms inside the app, no glasses), its session started, each tab from the top and scrolled twice, then the
+# Settings screen. Fails (exit 3) when the app crashed on the way: every screen is also a crash test.
+# Usage: tools/tour.sh APK OUTDIR [SERIAL]   (the debug build: it takes the test intents "tab", "open")
+set -u
+APK=$1
+OUT=$2
+[ -n "${3:-}" ] && export ANDROID_SERIAL=$3
+PKG=io.github.pruittcolon.scouter.emulated
+MAIN="$PKG/scouterkit.ssh.MainActivity"
+mkdir -p "$OUT"
+adb wait-for-device
+adb shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 1; done'
+adb install -r -g "$APK" > "$OUT/install.txt" 2>&1 || { cat "$OUT/install.txt"; exit 2; }
+for k in window_animation_scale transition_animation_scale animator_duration_scale; do adb shell settings put global "$k" 0; done
+adb logcat -c
+size=$(adb shell wm size | tr -d '\r' | sed -n 's/.*: \([0-9]*x[0-9]*\)$/\1/p' | sed -n '$p')
+W=${size%x*}
+H=${size#*x}
+shot() { sleep "${2:-2}"; adb exec-out screencap -p > "$OUT/$1.png"; echo "shot $1"; }
+open_() { adb shell am start -W -n "$MAIN" "$@" > /dev/null; }
+scroll() { adb shell input swipe $((W / 2)) $((H * 3 / 4)) $((W / 2)) $((H / 4)) 450; }
+
+open_ --ei tab 0
+shot 00-first-open 6
+open_ --es open start
+shot 01-session-started 10
+names=(glasses screen terminal voice tv podcasts)
+for i in 0 1 2 3 4 5; do
+  open_ --ei tab "$i"
+  shot "1$i-${names[$i]}-a" 2
+  scroll
+  shot "1$i-${names[$i]}-b" 1
+  scroll
+  shot "1$i-${names[$i]}-c" 1
+done
+open_ --es open settings
+shot 20-settings-a 3
+scroll
+shot 20-settings-b 1
+scroll
+shot 20-settings-c 1
+adb shell input keyevent KEYCODE_BACK
+open_ --ei tab 0
+shot 30-back-home 3
+
+adb logcat -d -v time > "$OUT/logcat.txt" 2>&1
+grep -E " [IWE]/scouter *\(" "$OUT/logcat.txt" > "$OUT/vox.txt"
+# A Java crash of this app ("FATAL EXCEPTION" then "Process: PKG"), or a native one (its tombstone names the app).
+if grep -A 2 "FATAL EXCEPTION" "$OUT/logcat.txt" | grep -q "Process: $PKG" || grep -q ">>> $PKG <<<" "$OUT/logcat.txt"; then
+  grep -A 30 -E "FATAL EXCEPTION|>>> $PKG <<<" "$OUT/logcat.txt" > "$OUT/crash.txt"
+  echo "the app crashed: $OUT/crash.txt"
+  sed -n '1,40p' "$OUT/crash.txt"
+  exit 3
+fi
+echo "tour: $(ls "$OUT"/*.png | wc -l) screens, no crash"

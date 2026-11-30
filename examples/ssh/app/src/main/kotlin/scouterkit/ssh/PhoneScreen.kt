@@ -65,9 +65,14 @@ class PhoneScreen(
             } catch (e: Exception) {
                 Log.w(ScouterService.TAG, "screen: ${e.message}")
             }
-            // Busy: try again soon (the link frees up between frames); otherwise the next frame's turn.
+            // Busy: try again soon (the link frees up between frames); paused (not needed for a while: a poke brings
+            // it back at once), twice a second; otherwise the next frame's turn.
             val spent = android.os.SystemClock.uptimeMillis() - t0
-            handler.postDelayed(this, if (due && state == Native.SCREEN_BUSY) 12L else (period - spent).coerceAtLeast(1L))
+            handler.postDelayed(this, when {
+                due && state == Native.SCREEN_BUSY -> 12L
+                detached -> IDLE_MS
+                else -> (period - spent).coerceAtLeast(1L)
+            })
         }
     }
 
@@ -226,5 +231,6 @@ class PhoneScreen(
 
     companion object {
         const val PAUSE_MS = 2000L
+        const val IDLE_MS = 500L
     }
 }

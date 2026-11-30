@@ -1,0 +1,145 @@
+# Vox checks that need no phone: every model file the app downloads still matches its pin (weekly as well), and the
+# speech pipeline measured on public recordings (examples/ssh/tools/speech_eval.py): the words (WER) of each
+# candidate Parakeet, and who spoke (DER, purity, the enrolled person's precision) for each voiceprint model and
+# sherpa-onnx version. The report is the run's summary and the artifact vox-speech-report. Runs on the branch
+# vox-verify, by hand (Actions > Vox verify), and the pin check every Monday.
+name: Vox verify
+
+on:
+  push:
+    branches: [vox-verify]
+    paths:
+      - "examples/ssh/tools/**"
+      - "examples/ssh/app/src/main/kotlin/scouterkit/ssh/Voice.kt"
+      - "examples/ssh/app/src/main/kotlin/scouterkit/ssh/Listen.kt"
+      - "examples/ssh/app/src/main/kotlin/scouterkit/ssh/Speakers.kt"
+      - "examples/ssh/app/src/main/kotlin/scouterkit/ssh/Turns.kt"
+      - ".github/workflows/vox-verify.yml"
+  workflow_dispatch:
+    inputs:
+      speech:
+        description: "Also measure the speech pipeline (about 30 min)"
+        type: boolean
+        default: true
+  schedule:
+    - cron: "17 6 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vox-verify-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pins:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: examples/ssh
+      - name: Every downloaded model still matches its pin (size and SHA-256 as the hosts serve them now)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I examples/ssh/tools/check_pins.py
+
+  selftest:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: examples/ssh/tools
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python3 -m pip install --quiet "numpy==2.5.5" "scipy==1.18.1"
+      - name: The pure parts of the measurement (WER, DER, the identifier ported from Speakers.kt, Turns' rules)
+        run: python3 -I examples/ssh/tools/speech_eval.py selftest
+
+  asr:
+    if: github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.speech)
+    needs: selftest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        model: [parakeet-v2-app, parakeet-unified, parakeet-ultra, parakeet-v3]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: examples/ssh/tools
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Python packages (sherpa-onnx as the app ships it)
+        run: python3 -m pip install --quiet "numpy==2.5.5" "scipy==1.18.1" "pyarrow==26.0.1" "soundfile==0.14.0" "sherpa-onnx==1.13.8"
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/eval/data
+          key: vox-eval-data-asr-v1
+      - name: Data and model (pinned, SHA-256)
+        run: python3 -I examples/ssh/tools/speech_eval.py fetch --dir "$RUNNER_TEMP/eval" --data asr --models silero,${{ matrix.model }}
+      - name: Words
+        run: python3 -I examples/ssh/tools/speech_eval.py asr --dir "$RUNNER_TEMP/eval" --model ${{ matrix.model }} --n 120
+      - uses: actions/upload-artifact@v4
+        with:
+          name: result-asr-${{ matrix.model }}
+          path: ${{ runner.temp }}/eval/results
+
+  speakers:
+    if: github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.speech)
+    needs: selftest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        voiceprint: [campp, resnet293]
+        sherpa: ["1.13.8", "2.0.3"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: examples/ssh/tools
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python3 -m pip install --quiet "numpy==2.5.5" "scipy==1.18.1" "pyarrow==26.0.1" "soundfile==0.14.0" "sherpa-onnx==${{ matrix.sherpa }}"
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/eval/data
+          key: vox-eval-data-speakers-v1
+      - name: Data and models (pinned, SHA-256)
+        run: python3 -I examples/ssh/tools/speech_eval.py fetch --dir "$RUNNER_TEMP/eval" --data speakers --models silero,campp,${{ matrix.voiceprint }},pyannote-seg,parakeet-v2-app
+      - name: Who spoke (4 AMI meetings, 15 min each; words too, for the speaker-change cuts)
+        run: python3 -I examples/ssh/tools/speech_eval.py speakers --dir "$RUNNER_TEMP/eval" --voiceprint ${{ matrix.voiceprint }} --asr-model parakeet-v2-app
+      - name: Name the result by sherpa-onnx's version
+        run: for f in "$RUNNER_TEMP"/eval/results/*.json; do mv "$f" "${f%.json}-sherpa-${{ matrix.sherpa }}.json"; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: result-speakers-${{ matrix.voiceprint }}-${{ matrix.sherpa }}
+          path: ${{ runner.temp }}/eval/results
+
+  report:
+    if: always() && github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.speech)
+    needs: [asr, speakers]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: examples/ssh/tools
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: result-*
+          path: ${{ runner.temp }}/eval/results
+          merge-multiple: true
+      - name: Report
+        run: |
+          python3 -I examples/ssh/tools/speech_eval.py report --dir "$RUNNER_TEMP/eval"
+          cat "$RUNNER_TEMP/eval/report.md" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vox-speech-report
+          path: |
+            ${{ runner.temp }}/eval/report.md
+            ${{ runner.temp }}/eval/results

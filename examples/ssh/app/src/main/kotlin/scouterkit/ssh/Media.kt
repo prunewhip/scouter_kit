@@ -35,6 +35,7 @@ object Media {
     private var controller: MediaController? = null
     private var appContext: Context? = null
     private var artFor: String? = null
+    private val labels = HashMap<String, String>() // main thread
     private var art: Bitmap? = null
 
     private val sessions = MediaSessionManager.OnActiveSessionsChangedListener { list -> pick(list ?: emptyList()) }
@@ -109,10 +110,12 @@ object Media {
                 ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
             art = big?.let { runCatching { Bitmap.createScaledBitmap(it, 96, 96, true) }.getOrNull() }
         }
-        val label = runCatching {
-            val pm = appContext!!.packageManager
-            pm.getApplicationLabel(pm.getApplicationInfo(c.packageName, 0)).toString()
-        }.getOrDefault(c.packageName)
+        val label = labels.getOrPut(c.packageName) { // once per app (playback updates come every few seconds)
+            runCatching {
+                val pm = appContext!!.packageManager
+                pm.getApplicationLabel(pm.getApplicationInfo(c.packageName, 0)).toString()
+            }.getOrDefault(c.packageName)
+        }
         now = Now(label, title, artist, state?.state == PlaybackState.STATE_PLAYING, state?.position ?: -1,
             state?.lastPositionUpdateTime?.takeIf { it > 0 } ?: SystemClock.elapsedRealtime(), state?.playbackSpeed ?: 1f,
             meta?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L, art)

@@ -34,7 +34,7 @@ class Touchpad(context: Context) : View(context) {
     }
 
     init {
-        background = rounded(Ui.RAISED, context.dp(18).toFloat(), context.dp(1), Ui.STROKE)
+        background = rounded(Ui.RAISED, context.dp(18).toFloat())
     }
 
     override fun onMeasure(widthSpec: Int, heightSpec: Int) {

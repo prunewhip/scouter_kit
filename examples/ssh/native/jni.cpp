@@ -66,6 +66,9 @@ bool g_screen_wanted = false;
 // beside the terminal, and whether Apply switched the panels off.
 bool g_blank = false;
 bool g_battery = true;
+// Per arm (guarded by g_glasses_mutex): 1 armStats' batched read works (or is not known not to), 0 one property
+// at a time (a firmware without one of them); each glasses session tries the batch again.
+int g_props_batch[2] = {1, 1};
 // Voice: lines shown in the terminal's top rows (above a rule) while voice is in use; empty: none.
 std::mutex g_band_mutex;
 std::vector<std::string> g_band;
@@ -619,6 +622,7 @@ JNIEXPORT jstring JNICALL Java_scouterkit_ssh_Native_glassesStart(JNIEnv *env, j
   for (scouter_kit::g1::Arm *a : {&scouter_kit::g1::left, &scouter_kit::g1::right})
     if (a->GetState().present) a->ReportInputs(uint16_t(1u << scouter_kit::g1::TRIGGER_TOUCH));
   g_glasses = true;
+  g_props_batch[0] = g_props_batch[1] = 1;
   // A screen short of arena takes back the terminal's kept fonts first.
   ssh::SetSpare(DropFonts);
   // The transitions' code on the arms (without it every switch is at once).
@@ -1339,58 +1343,54 @@ JNIEXPORT jintArray JNICALL Java_scouterkit_ssh_Native_linkStats(JNIEnv *env, jc
   return a;
 }
 
-// Each arm's power as the firmware measures it: battery current (mA, positive while discharging: BATT_MA, a
-// 64-sample average), voltage (mV) and percent; per arm (left, then right), 0 when not connected or no answer.
-JNIEXPORT jintArray JNICALL Java_scouterkit_ssh_Native_powerStats(JNIEnv *env, jclass) {
-  jint v[6] = {};
-  {
-    std::lock_guard<std::mutex> lock(g_glasses_mutex);
-    if (g_glasses) {
-      int arm = 0;
-      for (scouter_kit::g1::Arm *a : {&scouter_kit::g1::left, &scouter_kit::g1::right}) {
-        if (a->GetState().connected) {
-          uint32_t ma = 0, mv = 0, pct = 0;
-          if (a->Prop(scouter_kit::g1::PROP_BATT_MA, &ma)) v[arm * 3] = jint(int32_t(ma));
-          if (a->Prop(scouter_kit::g1::PROP_BATT_MV, &mv)) v[arm * 3 + 1] = jint(mv);
-          if (a->Prop(scouter_kit::g1::PROP_BATT_PCT, &pct)) v[arm * 3 + 2] = jint(pct);
-        }
-        arm++;
-      }
-    }
-  }
-  jintArray a = env->NewIntArray(6);
-  env->SetIntArrayRegion(a, 0, 6, v);
-  return a;
-}
-
-// Each arm in the charging case (CaseCheck): per arm (left, then right) connected (0/1), IN_CASE, CHARGE (0 not
-// charging, 1 charging, 2 complete), BATT_MA (positive while discharging), BATT_PCT, CASE_LID (0 open, 1 closed);
-// -1 where unknown (not connected, no answer, or UNKNOWN out of the case). Blocks while the arms answer.
-JNIEXPORT jintArray JNICALL Java_scouterkit_ssh_Native_caseStats(JNIEnv *env, jclass, jboolean full) {
-  jint v[12];
+// Everything the service's status poll needs from each arm, in ONE request per arm (each request is a Bluetooth
+// round trip, one or two link intervals: about 100 ms on the 50 ms idle link; one at a time they held this lock,
+// and the service, for over half a second). Per arm (left, then right), 8 each: connected (0/1), IN_CASE, CHARGE
+// (0 not charging, 1 charging, 2 complete), BATT_MA (a 64-sample average, positive while discharging), BATT_PCT,
+// CASE_LID (0 open, 1 closed), BATT_MV, BRIGHTNESS (0 ... 42); -1 where unknown (not connected, no answer, UNKNOWN).
+// A firmware that refuses one of them refuses the whole request (E_ARG, at once): then that arm is read one
+// property at a time for the rest of the session. A request that times out (6 s) is not followed by more.
+// Blocks while the arms answer: never call it on the service's work thread.
+JNIEXPORT jintArray JNICALL Java_scouterkit_ssh_Native_armStats(JNIEnv *env, jclass) {
+  jint v[16];
   for (jint &x : v) x = -1;
   {
     std::lock_guard<std::mutex> lock(g_glasses_mutex);
     if (g_glasses) {
+      static const uint8_t ids[7] = {scouter_kit::g1::PROP_IN_CASE, scouter_kit::g1::PROP_CHARGE,
+                                     scouter_kit::g1::PROP_BATT_MA, scouter_kit::g1::PROP_BATT_PCT,
+                                     scouter_kit::g1::PROP_CASE_LID, scouter_kit::g1::PROP_BATT_MV,
+                                     scouter_kit::g1::PROP_BRIGHTNESS};
       int arm = 0;
       for (scouter_kit::g1::Arm *a : {&scouter_kit::g1::left, &scouter_kit::g1::right}) {
-        jint *o = v + arm * 6;
+        jint *o = v + arm * 8;
         o[0] = a->GetState().connected ? 1 : 0;
         if (o[0]) {
-          const scouter_kit::g1::Property props[] = {scouter_kit::g1::PROP_IN_CASE, scouter_kit::g1::PROP_CHARGE,
-                                                 scouter_kit::g1::PROP_BATT_MA, scouter_kit::g1::PROP_BATT_PCT,
-                                                 scouter_kit::g1::PROP_CASE_LID};
-          for (int i = 0; i < (full ? 5 : 1); i++) {
-            uint32_t x = 0;
-            if (a->Prop(props[i], &x) && x != 0x80000000u) o[1 + i] = jint(int32_t(x));
+          uint32_t got[7];
+          for (uint32_t &x : got) x = scouter_kit::g1::UNKNOWN;
+          bool ok = false;
+          if (g_props_batch[arm]) {
+            auto t0 = std::chrono::steady_clock::now();
+            ok = a->Props(ids, got);
+            // Refused at once (not a timeout) while still connected: a property this firmware lacks.
+            if (!ok && a->GetState().connected && std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(1500)) {
+              g_props_batch[arm] = 0;
+              LOG("arm %d: the batched read was refused, one property at a time from now on", arm);
+            }
           }
+          if (!ok && !g_props_batch[arm])
+            for (int i = 0; i < 7; i++)
+              if (!a->Prop(scouter_kit::g1::Property(ids[i]), &got[i])) got[i] = scouter_kit::g1::UNKNOWN;
+          for (int i = 0; i < 7; i++)
+            if (got[i] != scouter_kit::g1::UNKNOWN) o[1 + i] = jint(int32_t(got[i]));
+          if (o[7] > 42) o[7] = -1;
         }
         arm++;
       }
     }
   }
-  jintArray out = env->NewIntArray(12);
-  env->SetIntArrayRegion(out, 0, 12, v);
+  jintArray out = env->NewIntArray(16);
+  env->SetIntArrayRegion(out, 0, 16, v);
   return out;
 }
 
@@ -1421,28 +1421,6 @@ JNIEXPORT jstring JNICALL Java_scouterkit_ssh_Native_screenWhy(JNIEnv *env, jcla
     screen = g_screen;
   }
   return env->NewStringUTF(screen ? screen->why().c_str() : "");
-}
-
-// Each arm's battery: left percent, right percent, left charging, right charging (-1: unknown). Blocks while
-// the arms answer.
-JNIEXPORT jintArray JNICALL Java_scouterkit_ssh_Native_battery(JNIEnv *env, jclass) {
-  jint v[4] = {-1, -1, -1, -1};
-  std::lock_guard<std::mutex> lock(g_glasses_mutex);
-  if (g_glasses) {
-    int arm = 0;
-    for (scouter_kit::g1::Arm *a : {&scouter_kit::g1::left, &scouter_kit::g1::right}) {
-      int mv = 0, pct = -1;
-      bool charging = false;
-      if (a->GetState().connected && a->Battery(&mv, &pct, &charging)) {
-        v[arm] = pct;
-        v[arm + 2] = charging ? 1 : 0;
-      }
-      arm++;
-    }
-  }
-  jintArray out = env->NewIntArray(4);
-  env->SetIntArrayRegion(out, 0, 4, v);
-  return out;
 }
 
 } // extern "C"

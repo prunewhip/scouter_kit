@@ -315,14 +315,19 @@ class Settings(context: Context) {
     var activeServer: String by Text("server_active", "")
 
     fun servers(): List<Server> {
+        // Parsed once per saved text: the preferences hand back the same String until it is saved again (asked
+        // for on every status poll and state change).
+        val raw = prefs.getString("servers", null)
+        parsed?.let { (text, list) -> if (raw != null && text === raw) return list }
         val list = runCatching {
-            val a = org.json.JSONArray(prefs.getString("servers", null) ?: "[]")
+            val a = org.json.JSONArray(raw ?: "[]")
             (0 until a.length()).map { i ->
                 val o = a.getJSONObject(i)
                 Server(o.getString("id"), o.optString("name"), o.optString("host"), o.optInt("port", 22),
                     o.optString("user"), o.optString("command"), o.optString("mosh_ports"))
             }
         }.getOrDefault(emptyList())
+        if (raw != null) parsed = raw to list
         if (list.isNotEmpty() || host.isEmpty()) return list
         // From before saved servers: the one in the fields.
         val first = Server(newServerId(), nameFor(host, command), host, port, user, command, moshPorts)
@@ -518,6 +523,7 @@ class Settings(context: Context) {
     val rows get() = maxOf(2, grid(dx, dy, termTop + dashRows, termBottom).second - LookUp.rows(this))
 
     companion object {
+        @Volatile private var parsed: Pair<String, List<Server>>? = null // servers(): the text and its list
         const val DESKTOP_NAME = "Desktop"
         const val TERMINAL = "terminal"
         const val SCREEN = "screen"

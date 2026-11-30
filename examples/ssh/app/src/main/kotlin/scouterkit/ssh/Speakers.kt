@@ -19,12 +19,16 @@ import kotlin.math.sqrt
 // VoxCeleb, large-margin fine-tuned). CAM++: light and accurate (the default for all day). ResNet293: the most
 // accurate, several times the work per line.
 object VoiceprintModel {
-    class Choice(val id: String, val name: String, val about: String, val part: VoiceModel.Part)
+    // earlier: an earlier file's size, still taken as the model (one sherpa-onnx replaced since, giving the same prints).
+    class Choice(val id: String, val name: String, val about: String, val part: VoiceModel.Part, val earlier: Long = -1L)
 
     private const val R = "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models"
     val CHOICES = listOf(
+        // Re-exported by sherpa-onnx on 2026-11-19 without a Pad that did nothing (v2.0.3, #4241): the file Vox pinned
+        // before (29292687 bytes, SHA-256 e197af7e...) is no longer served, so fresh downloads failed their check.
         Choice("campp", "CAM++", "light, accurate: best for all day", VoiceModel.Part("wespeaker_campp_lm.onnx",
-            "$R/wespeaker_en_voxceleb_CAM%2B%2B_LM.onnx", 29292687, "e197af7e9d473030cf486b3124149a19bf37014d0e4485e4c70c483b0ec10cb2")),
+            "$R/wespeaker_en_voxceleb_CAM%2B%2B_LM.onnx", 29281639, "231fe146b6ee64ffc39042e9953a1640fa3bd28c043ff3fcf0ea619e3aacb7ae"),
+            earlier = 29292687),
         Choice("resnet293", "ResNet293", "the most accurate, more battery", VoiceModel.Part("wespeaker_resnet293_lm.onnx",
             "$R/wespeaker_en_voxceleb_resnet293_LM.onnx", 114336527, "f65dbc820e534eef64ae12d1e289e20244d60e60f7f00d7b092092b1c458be2e")),
     )
@@ -35,7 +39,7 @@ object VoiceprintModel {
     fun chosen(c: Context): Choice = CHOICES.firstOrNull { it.id == Settings(c).listenVoiceModel } ?: CHOICES[0]
     fun dir(c: Context) = File(c.filesDir, "voice/speakers")
     fun file(c: Context, ch: Choice = chosen(c)) = File(dir(c), ch.part.name)
-    fun ready(c: Context, ch: Choice = chosen(c)) = file(c, ch).length() == ch.part.size
+    fun ready(c: Context, ch: Choice = chosen(c)) = file(c, ch).length().let { it == ch.part.size || it == ch.earlier }
 
     fun download(c: Context, ch: Choice = chosen(c)): String? {
         problem = null

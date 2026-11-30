@@ -82,8 +82,15 @@ object Dashboard {
     }
 
     // The user's own layout (Settings.dashLayout): {"tabs": true, "widgets": [{"type": "clock", "weight": 1}, ...]}.
-    fun custom(settings: Settings): Layout = runCatching {
-        val o = org.json.JSONObject(settings.dashLayout)
+    @Volatile private var customParsed: Pair<String, Layout>? = null
+    fun custom(settings: Settings): Layout {
+        val raw = settings.dashLayout
+        customParsed?.let { (text, l) -> if (text === raw) return l }
+        return customOf(raw).also { customParsed = raw to it }
+    }
+
+    private fun customOf(raw: String): Layout = runCatching {
+        val o = org.json.JSONObject(raw)
         val a = o.getJSONArray("widgets")
         Layout(o.optBoolean("tabs", true), (0 until a.length()).map { i ->
             val w = a.getJSONObject(i)
@@ -99,10 +106,14 @@ object Dashboard {
 
     // voice: what the voice band says (null: none); listening: the microphone is on; hover: the action of the
     // place the pointer is on (outlined and marked), or null; look: another style than the settings' (previews).
+    // preview false (the glasses only: the service, up to five times a second): no green preview, and the picture
+    // and its pixels are this thread's, used again by its next call (the frame's preview is not to be kept then).
     fun render(context: Context, settings: Settings, w: Int, h: Int, voice: String?, listening: Boolean,
-               hover: String? = null, look: String? = null): Frame {
+               hover: String? = null, look: String? = null, preview: Boolean = true): Frame {
         val lay = layout(settings, look ?: settings.dashStyle)
-        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val mine = if (preview) null else scratch.get()?.takeIf { it.bmp.width == w && it.bmp.height == h }
+            ?: Scratch(Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888), IntArray(w * h)).also { scratch.set(it) }
+        val bmp = mine?.bmp ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
         c.drawColor(Color.BLACK)
         val pad = 5f
@@ -283,22 +294,26 @@ object Dashboard {
         }
 
         // To the glasses' 4 bpp (two pixels a byte, the left one high), and a preview in the panels' green.
-        val px = IntArray(w * h)
+        val px = mine?.px ?: IntArray(w * h)
         bmp.getPixels(px, 0, w, 0, 0, w, h)
         val stride = w / 2
         val packed = ByteArray(stride * h)
-        val green = IntArray(16) { Color.rgb(it * 50 / 15, it * 17, it * 110 / 15) }
         for (y in 0 until h) for (x in 0 until stride * 2) {
             val v = px[y * w + x]
             val luma = (Color.red(v) * 77 + Color.green(v) * 150 + Color.blue(v) * 29) shr 8
             val level = (luma * 15 + 127) / 255
             val i = y * stride + x / 2
             packed[i] = (packed[i].toInt() or (if (x % 2 == 0) (level shl 4) else level)).toByte()
-            px[y * w + x] = green[level]
+            if (preview) px[y * w + x] = GREEN[level]
         }
-        bmp.setPixels(px, 0, w, 0, 0, w, h)
+        if (preview) bmp.setPixels(px, 0, w, 0, 0, w, h)
         return Frame(packed, bmp, hits)
     }
+
+    // render(preview = false): the picture and its pixels kept per thread, for the next frame of the same size.
+    private class Scratch(val bmp: Bitmap, val px: IntArray)
+    private val scratch = ThreadLocal<Scratch?>()
+    private val GREEN = IntArray(16) { Color.rgb(it * 50 / 15, it * 17, it * 110 / 15) }
 
     // A fixed widget's width at this row height.
     // The game (Sports): away over home, each with its logo, letters and score (records before kickoff), the side

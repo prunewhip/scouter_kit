@@ -27,7 +27,7 @@ class SettingsActivity : Activity() {
         page.addView(android.widget.LinearLayout(this).apply {
             orientation = android.widget.LinearLayout.HORIZONTAL
             gravity = android.view.Gravity.CENTER_VERTICAL
-            background = ripple(rounded(Ui.RAISED, dp(16).toFloat(), dp(1), Ui.STROKE), dp(16).toFloat())
+            background = ripple(rounded(Ui.RAISED, dp(16).toFloat()), dp(16).toFloat())
             setPadding(dp(14), dp(12), dp(14), dp(12))
             addView(IconView(context, "search", 18, Ui.MUTED), lp(android.view.ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(10) })
             addView(text("Find a setting…", 15f, Ui.FAINT))

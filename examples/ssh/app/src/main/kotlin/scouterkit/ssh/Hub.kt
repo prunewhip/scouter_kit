@@ -31,10 +31,18 @@ object Hub {
 
     // ------------------------------------------------ reminders (soonest first)
 
-    fun reminders(c: Context): List<Reminder> = runCatching {
-        val a = JSONArray(prefs(c).getString("reminders", "[]"))
-        List(a.length()) { a.getJSONObject(it).let { o -> Reminder(o.getLong("at"), o.getString("text")) } }.sortedBy { it.at }
-    }.getOrDefault(emptyList())
+    // Parsed once per saved text (due() looks every second; the preferences hand back the same String until saved).
+    @Volatile private var parsed: Pair<String, List<Reminder>>? = null
+    fun reminders(c: Context): List<Reminder> {
+        val raw = prefs(c).getString("reminders", "[]") ?: "[]"
+        parsed?.let { (text, list) -> if (text === raw) return list }
+        val list = runCatching {
+            val a = JSONArray(raw)
+            List(a.length()) { a.getJSONObject(it).let { o -> Reminder(o.getLong("at"), o.getString("text")) } }.sortedBy { it.at }
+        }.getOrDefault(emptyList())
+        parsed = raw to list
+        return list
+    }
 
     fun addReminder(c: Context, at: Long, text: String) = saveReminders(c, reminders(c) + Reminder(at, text.trim()))
 

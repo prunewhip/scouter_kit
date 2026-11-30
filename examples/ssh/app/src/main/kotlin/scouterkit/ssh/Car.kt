@@ -574,6 +574,8 @@ class CarSpeech(private val context: Context, private val onDone: (String) -> Un
     }
 }
 
+private const val CLAIMS_A_MINUTE = 6 // CarButtons: moments of silence a minute against an app that takes the keys back
+
 // The car's buttons (its media keys over Bluetooth) to Vox: a media session that also tells the car what to show.
 // Android hands the keys to the app that last started playing, so Vox plays a moment of silence to have them, and
 // does so again half a second after any other player starts (Spotify resuming after an answer, a new track) and
@@ -593,6 +595,7 @@ class CarButtons(private val context: Context, private val handler: Handler, pri
     private var hold: AudioTrack? = null // the looped silence while another app plays
     private var others = false
     private val holds = ArrayDeque<Long>() // when the keys went away while it played, the last minute
+    private val claims = ArrayDeque<Long>() // the moments of silence played, the last minute
     private var lost = false // the keys went to another app (Android 13+ says)
     private var restUntil = 0L
 
@@ -670,11 +673,24 @@ class CarButtons(private val context: Context, private val handler: Handler, pri
     }
 
     // The keys to Vox: a moment of silence played (the last app to start playing gets them); looped while another
-    // app plays.
+    // app plays. An app that takes them straight back without playing (YouTube's feed did, every second for minutes:
+    // a thread and an audio track each time) gets at most CLAIMS_A_MINUTE of these, then a two-minute rest.
     fun claim() {
         val now = SystemClock.uptimeMillis()
         if (now - lastClaim < 800) return soon()
         if (others) return holdKeys(now)
+        while (claims.isNotEmpty() && now - claims.first() > 60_000) claims.removeFirst()
+        if (lost && claims.size >= CLAIMS_A_MINUTE) {
+            claims.clear()
+            lost = false
+            restUntil = now + 120_000
+            Log.i(ScouterService.TAG, "car: the media keys keep going to another app: trying again in 2 min")
+            handler.removeCallbacks(again)
+            handler.postDelayed(again, 120_000)
+            return
+        }
+        claims.addLast(now)
+        lost = false
         lastClaim = now
         claimUntil = now + 1000
         Thread {

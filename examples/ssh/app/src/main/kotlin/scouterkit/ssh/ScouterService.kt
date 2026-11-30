@@ -100,10 +100,19 @@ object Session {
     // The devices Android reports near (ScouterCompanionService: keyer); null: unknown (none reported since the
     // process started, Bluetooth was off since, or keyer's link did not come after the last report).
     @Volatile var near: Set<String>? = null
-    val listeners = mutableSetOf<() -> Unit>()
+    val listeners = mutableSetOf<() -> Unit>() // the main thread's
     private val main = Handler(Looper.getMainLooper())
+    // From any thread, as often as it comes (a trackpad's every move, each native change): one call of the
+    // listeners for all of it that came meanwhile, on the main thread.
+    private val queued = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val fire = Runnable {
+        queued.set(false)
+        for (l in listeners.toList()) l()
+    }
 
-    fun changed() = main.post { for (l in listeners.toList()) l() }
+    fun changed() {
+        if (queued.compareAndSet(false, true)) main.post(fire)
+    }
 }
 
 // Owns the links (R1): the glasses (ScouterKit over GlassesLink, or the emulated arms), the mosh session and
@@ -172,60 +181,36 @@ class ScouterService : Service() {
         }
     }
     private var blankByLock = false // the display went off because the phone locked
-    // Both eyes' brightness checked every 8 s while the glasses are up: an eye left dark (a look-up fade cut short by
-    // a switch: its program stopped before it put the level back) is put right within seconds, not half a minute.
-    private val brightTicker = object : Runnable {
-        override fun run() {
-            if (Session.glasses == "ready") keepBrightness(false)
-            work.postDelayed(this, 8000)
-        }
-    }
-    // The links as measured, every 10 s while the glasses are up: interval, packets a second and resends per arm
-    // (log "link: ..."), the numbers behind the speed of everything on the glasses.
-    private var linkLast = IntArray(10)
-    private var linkAt = 0L
-    private val linkTicker = object : Runnable {
-        override fun run() {
-            if (Session.glasses == "ready") {
-                val now = android.os.SystemClock.uptimeMillis()
-                val s = Native.linkStats()
-                val dt = (now - linkAt).coerceAtLeast(1)
-                if (linkAt > 0L) {
-                    val arms = (0..1).joinToString(", ") { i ->
-                        val b = i * 5
-                        val fw = s[b + 4]
-                        val pps = (s[b + 1] - linkLast[b + 1]) * 1000L / dt
-                        val resent = s[b + 2] - linkLast[b + 2]
-                        "${if (i == 0) "L" else "R"} ${"%.2f".format(s[b] / 1000.0)} ms ${pps}/s resent $resent q ${s[b + 3]} " +
-                            "fw ${fw shr 16}.${(fw shr 8) and 0xFF}.${fw and 0xFF}"
-                    }
-                    val p = Native.powerStats()
-                    Log.i(TAG, "link: $arms | power L ${p[0]} mA ${p[1]} mV ${p[2]}%, R ${p[3]} mA ${p[4]} mV ${p[5]}% | " +
-                        "${Session.screenSource.ifEmpty { "terminal" }}")
-                }
-                linkLast = s
-                linkAt = now
-            }
-            work.postDelayed(this, 10000)
-        }
-    }
-    // The arms in the charging case: really charging? (CaseCheck: one buzz "Charging ✓", or three and "seat it
-    // again"). On its own thread (each look is a few Bluetooth reads): every 5 s for the first minute in the case,
-    // then 15 s; out of it only IN_CASE, every 20 s.
+    // The arms' state in ONE Bluetooth request per arm (Native.armStats): batteries, current, brightness and the
+    // charging case. On the case thread, never the session's: each answer takes a link interval or two (about 100 ms
+    // on the idle 50 ms link), and the reads one by one on the work thread (power every 10 s, batteries every 30 s)
+    // had held up every hotkey and switch for over half a second at a time. Every 8 s while the glasses are up, 5 s
+    // for the first minute in the case and 15 s after it there; without the glasses every 20 s (arms that are not
+    // connected are not asked anything). From it:
+    //  - the batteries: Session.battery, and the header and the app at once when they change (else every 30 s);
+    //  - the brightness: an eye left dark (a look-up fade cut short by a switch: its program stopped before it put
+    //    the level back) is put right within seconds (keepBrightness checks it again past the fade first);
+    //  - the links as measured, about every 10 s: interval, packets a second and resends per arm, and the power
+    //    (log "link: ..."), the numbers behind the speed of everything on the glasses;
+    //  - the case (CaseCheck: one buzz "Charging ✓", or three and "seat it again").
     private val caseThread = HandlerThread("case-check").apply { start() }
     private val caseHandler = Handler(caseThread.looper)
     private val caseCheck = CaseCheck()
     private var caseLast = ""
     private var caseSince = 0L
-    private val caseTicker = object : Runnable {
+    private var linkLast = IntArray(10)
+    private var linkAt = 0L
+    private val armTicker = object : Runnable {
         override fun run() {
             if (ended) return
-            val now = android.os.SystemClock.elapsedRealtime()
-            val s = runCatching { Native.caseStats(caseCheck.inCase) }.getOrNull()
-            if (s != null && s.size >= 12) {
+            val now = SystemClock.elapsedRealtime()
+            val ready = Session.glasses == "ready"
+            val s = runCatching { Native.armStats() }.getOrNull()
+            val n = Native.ARM_STATS
+            if (s != null && s.size >= 2 * n) {
                 fun arm(i: Int) = CaseCheck.Arm(s[i] == 1, s[i + 1], s[i + 2], s[i + 3], s[i + 4], s[i + 5])
                 val l = arm(0)
-                val r = arm(6)
+                val r = arm(n)
                 val wasIn = caseCheck.inCase
                 val events = caseCheck.step(now, l, r)
                 if (caseCheck.inCase && !wasIn) caseSince = now
@@ -236,10 +221,60 @@ class ScouterService : Service() {
                     Log.i(TAG, "case: $line")
                 }
                 for (e in events) work.post { caseEvent(e) }
+                if (ready) {
+                    // As the batteries were read before: percent, then charging (1; 0 not, -1 unknown).
+                    fun charging(b: Int) = if (s[b] != 1 || s[b + 2] < 0) -1 else if (s[b + 2] == 1) 1 else 0
+                    val battery = intArrayOf(s[4], s[n + 4], charging(0), charging(n))
+                    val bright = intArrayOf(s[7], s[n + 7])
+                    work.post { armsPolled(battery, bright) }
+                    if (now - linkAt >= 9500) linkLog(now, s)
+                }
             }
             val young = caseCheck.inCase && now - caseSince < 60_000
-            caseHandler.postDelayed(this, if (young) 5000L else if (caseCheck.inCase) 15000L else 20000L)
+            caseHandler.postDelayed(this, when {
+                young -> 5000L
+                caseCheck.inCase -> 15000L
+                ready -> 8000L
+                else -> 20000L
+            })
         }
+    }
+
+    // The links as measured since the last line (case thread): per arm the interval, packets a second, resends,
+    // what waits, the firmware; and each arm's power as the poll read it (mA, mV, percent; -1 unknown).
+    private fun linkLog(now: Long, a: IntArray) {
+        val s = Native.linkStats()
+        val dt = (now - linkAt).coerceAtLeast(1)
+        if (linkAt > 0L) {
+            val arms = (0..1).joinToString(", ") { i ->
+                val b = i * 5
+                val fw = s[b + 4]
+                val pps = (s[b + 1] - linkLast[b + 1]) * 1000L / dt
+                val resent = s[b + 2] - linkLast[b + 2]
+                "${if (i == 0) "L" else "R"} ${"%.2f".format(s[b] / 1000.0)} ms ${pps}/s resent $resent q ${s[b + 3]} " +
+                    "fw ${fw shr 16}.${(fw shr 8) and 0xFF}.${fw and 0xFF}"
+            }
+            val n = Native.ARM_STATS
+            Log.i(TAG, "link: $arms | power L ${a[3]} mA ${a[6]} mV ${a[4]}%, R ${a[n + 3]} mA ${a[n + 6]} mV ${a[n + 4]}% | " +
+                Session.screenSource.ifEmpty { "terminal" })
+        }
+        linkLast = s
+        linkAt = now
+    }
+
+    // The poll's batteries and brightness (work thread): shown at once when they changed (and every 30 s, as the
+    // header's other parts want: the game score's pace), an eye at another level than chosen put right.
+    private var headerAt = 0L
+    private fun armsPolled(battery: IntArray, bright: IntArray) {
+        if (ended || Session.glasses != "ready") return
+        val now = SystemClock.elapsedRealtime()
+        if (!battery.contentEquals(Session.battery) || now - headerAt >= 30_000) {
+            headerAt = now
+            Session.battery = battery
+            header()
+            Session.changed()
+        }
+        keepBrightness(false, bright)
     }
 
     private fun caseEvent(e: CaseCheck.Event) {
@@ -302,25 +337,18 @@ class ScouterService : Service() {
                 val s = settings.servers().firstOrNull { it.local } ?: return@runCatching
                 val out = Bootstrap(Vault(this@ScouterService)).runShared(s.host, s.port, s.user, "/usr/local/bin/claude-usage 2>/dev/null")
                 val j = org.json.JSONObject(out.trim().lines().last { it.trimStart().startsWith("{") })
-                if (!j.has("error")) Session.claudeUsage = intArrayOf(j.optInt("five", -1), j.optInt("week", -1))
-                else Log.i(TAG, "claude usage: ${j.optString("error")}")
+                if (!j.has("error")) {
+                    val u = intArrayOf(j.optInt("five", -1), j.optInt("week", -1))
+                    if (!u.contentEquals(Session.claudeUsage)) {
+                        Session.claudeUsage = u
+                        work.post { dash() } // on the dashboard now, not at its next redraw
+                    }
+                } else Log.i(TAG, "claude usage: ${j.optString("error")}")
             }
             caseHandler.postDelayed(this, 180_000)
         }
     }
 
-    // Each arm's battery, every 30 s while the glasses are up.
-    private val batteryTicker = object : Runnable {
-        override fun run() {
-            if (Session.glasses == "ready") {
-                Session.battery = Native.battery()
-                header()
-                Session.changed()
-                keepBrightness(false)
-            }
-            work.postDelayed(this, 30000)
-        }
-    }
     // The phone locked (its screen off): with the phone's screen on the glasses there is nothing new to show.
     private val lock = object : BroadcastReceiver() {
         override fun onReceive(c: Context, intent: Intent) {
@@ -359,14 +387,18 @@ class ScouterService : Service() {
 
     // Both eyes at the chosen brightness. An arm that restarted (the case, a reconnection) is back at the firmware's
     // level, and a level sent during the look-up fade is overwritten on that arm by the fade's last step: so both
-    // arms' levels are read (every 30 s with the batteries, and 2 s after an arm's link comes up) and an arm that
+    // arms' levels are read (by the arms' poll, armTicker, and 2 s after an arm's link comes up) and an arm that
     // differs gets the level again. Checked twice, past the fade (its steps are levels in between); not during
-    // Tunes or the preview, whose scenes move the brightness themselves.
+    // Tunes or the preview, whose scenes move the brightness themselves. known: the levels just read (the poll's).
     private var brightBusy = false
     private val brightSoon = Runnable { keepBrightness(false) }
-    private fun keepBrightness(second: Boolean) {
+    private fun keepBrightness(second: Boolean, known: IntArray? = null) {
         if (Session.glasses != "ready" || Session.tunes || Session.demo || brightBusy || ended) return
         val want = settings.brightness
+        if (known != null) {
+            if ((0..1).any { known[it] >= 0 && known[it] != want }) work.postDelayed({ keepBrightness(true) }, settings.fadeMs + 700L)
+            return
+        }
         brightBusy = true
         Thread({
             val v = runCatching { Native.brightnessRead() }.getOrDefault(intArrayOf(-1, -1))
@@ -446,7 +478,7 @@ class ScouterService : Service() {
         work.postDelayed({ LogBook.sendPending(this, vault) }, 20000)
         work.postDelayed({ ListenService.ensure(this) }, 3000) // Listen mode, if it is on (Android may want Vox opened)
         Meetings.onDone = { said -> work.post { note(said, 4000) } }
-        Native.onChanged = { work.post { poll() } }
+        Native.onChanged = { if (pollQueued.compareAndSet(false, true)) work.post(pollSoon) }
         Native.onGesture = { a, g -> work.post { gesture(a, g) } }
         VoxKeys.onMouse = { x, y -> mouse(x, y) }
         VoxKeys.onTrackpad = { kind, dx, dy -> work.post { trackpad(kind, dx, dy) } }
@@ -473,10 +505,7 @@ class ScouterService : Service() {
         work.post(headerTick)
         work.postDelayed(tabPoll, 5000)
         work.postDelayed(watchdog, 60000)
-        work.postDelayed(batteryTicker, 5000)
-        work.postDelayed(brightTicker, 8000)
-        work.postDelayed(linkTicker, 10000)
-        caseHandler.postDelayed(caseTicker, 8000)
+        caseHandler.postDelayed(armTicker, 5000)
         caseHandler.postDelayed(claudeUsageTicker, 12_000)
         Ready.healSoon(this, "service start")
         registerReceiver(lock, IntentFilter(Intent.ACTION_SCREEN_OFF).apply { addAction(Intent.ACTION_SCREEN_ON) })
@@ -679,10 +708,7 @@ class ScouterService : Service() {
         work.removeCallbacks(tunesTick)
         if (Session.tunes || tunesBar) Tunes.stop()
         Session.tunes = false
-        work.removeCallbacks(batteryTicker)
-        work.removeCallbacks(brightTicker)
-        work.removeCallbacks(linkTicker)
-        caseHandler.removeCallbacks(caseTicker)
+        caseHandler.removeCallbacks(armTicker)
         caseHandler.removeCallbacks(claudeUsageTicker)
         caseThread.quitSafely()
         runCatching { unregisterReceiver(lock) }
@@ -905,8 +931,8 @@ class ScouterService : Service() {
         glassesWith = with
         if (emulated) Session.left = true.also { Session.right = true }
         update(glasses = "ready")
-        work.removeCallbacks(batteryTicker)
-        work.postDelayed(batteryTicker, 3000)
+        caseHandler.removeCallbacks(armTicker) // the arms' batteries and the rest soon after they are up
+        caseHandler.postDelayed(armTicker, 3000)
         header() // the dashboard on the new terminal
         if (car != null && !carLit) display(false, "car mode") // driving: nothing on the glasses (unless Alt+0 lit them)
     }
@@ -1174,6 +1200,25 @@ class ScouterService : Service() {
         refresh()
     }
 
+    // Native changes come with every new picture of a terminal (dozens a second while Claude writes): one poll for
+    // all that came meanwhile, at most every POLL_MS (each reads every session's status), the last one never lost.
+    private val pollQueued = java.util.concurrent.atomic.AtomicBoolean(false)
+    private var polledAt = 0L
+    private val pollSoon = Runnable {
+        val wait = polledAt + POLL_MS - SystemClock.uptimeMillis()
+        if (wait > 0) {
+            work.postDelayed(pollNow, wait)
+            return@Runnable
+        }
+        pollNow.run()
+    }
+    private val pollNow = Runnable {
+        pollQueued.set(false)
+        polledAt = SystemClock.uptimeMillis()
+        termMoved = true
+        poll()
+    }
+
     // After a native change: the mosh status and, while the terminal is live, a wake lock (R4).
     private fun poll() {
         val s = Native.status()
@@ -1235,8 +1280,13 @@ class ScouterService : Service() {
         Session.capturing = this.screen != null
         Session.terms = terms.mapValues { it.value.status }
         Session.showing = if (ended || !active()) "" else settings.show
-        GlassesTile.refresh(this)
-        SourceTile.refresh(this)
+        // The Quick Settings tiles repaint only when what they show changed (each ask is a round trip to the system).
+        val tiles = "$running|${Session.showing}|${Session.blank}|${Session.source}"
+        if (tiles != tilesShown) {
+            tilesShown = tiles
+            GlassesTile.refresh(this)
+            SourceTile.refresh(this)
+        }
         // R4: awake only while the terminal is live, shown on an eye or typed into with keyer, or started from
         // the phone (Claude's output reaches the glasses with the phone's screen off).
         val live = Session.mosh == "connected" && Session.glasses == "ready" &&
@@ -1245,9 +1295,28 @@ class ScouterService : Service() {
         if (live && wake == null) wake = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "scouter:terminal").apply { acquire() }
         if (!live) wake?.release().also { wake = null }
-        if (!ended) getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification())
+        notifyState()
         trackpadMode()
         Session.changed()
+    }
+
+    // The notification again, only when what it shows changed, and at most every NOTIFY_MS (the last change always
+    // lands): update() runs on every native change (the terminal's title, Claude's spinner, many times a second), and
+    // each notification is a round trip to the system and a redraw of the shade; past 5 a second Android drops them.
+    private var tilesShown = ""
+    @Volatile private var noteBuilt = "" // what the notification last built shows (notification(): noteKey)
+    private var notedAt = 0L
+    private val notifyLater = Runnable { notifyState() }
+    private fun noteKey() = listOf(Session.title, stateLine(), Session.blank, screen != null, settings.show).joinToString("\u0001")
+    private fun notifyState() {
+        if (ended || noteKey() == noteBuilt) return
+        val wait = notedAt + NOTIFY_MS - SystemClock.uptimeMillis()
+        if (wait > 0) {
+            if (!work.hasCallbacks(notifyLater)) work.postDelayed(notifyLater, wait)
+            return
+        }
+        notedAt = SystemClock.uptimeMillis()
+        getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification())
     }
 
     // ------------------------------------------------ the trackpad
@@ -4353,10 +4422,19 @@ class ScouterService : Service() {
         headSettleAt = SystemClock.uptimeMillis() + 500
         headShow(c, from)
     }
+    // The tabs asked again every 5 s while the terminal's picture changes, every 15 s while it is still (each ask is
+    // an SSH command, a tmux started on the server: in this phone's Linux slow work); Vox's own tab actions ask at once.
+    private var termMoved = false // a new picture (a native change) since the tabs were asked by this poll
+    private var tabsPolledAt = 0L
     private val tabPoll = object : Runnable {
         override fun run() {
-            if (Session.shown && settings.show == Settings.TERMINAL && settings.dashRows > 0) fetchTabs()
             work.postDelayed(this, 5000)
+            if (!(Session.shown && settings.show == Settings.TERMINAL && settings.dashRows > 0)) return
+            val now = SystemClock.uptimeMillis()
+            if (!termMoved && now - tabsPolledAt < 15_000) return
+            termMoved = false
+            tabsPolledAt = now
+            fetchTabs()
         }
     }
 
@@ -4676,6 +4754,7 @@ class ScouterService : Service() {
             Sports.refresh(this, settings) { work.post { dash() } }
         Native.lookUpHeader(LookUp.lines(this, settings))
         dash()
+        if (!tunesBar && !Session.tunes) work.post(tunesTick) // a Tunes bar in the layout moves from now
     }
 
     // The graphical dashboard: drawn again (the arms get the rows that changed) while the terminal runs.
@@ -4686,7 +4765,7 @@ class ScouterService : Service() {
         if (size[0] <= 0 || size[1] <= 0) return
         val hovered = barHits.getOrNull(pointerBar)?.action
         val hover = if (Session.pointer) hovered else null
-        val f = Dashboard.render(this, settings, size[0], size[1], dashVoice, Session.listening, hover)
+        val f = Dashboard.render(this, settings, size[0], size[1], dashVoice, Session.listening, hover, preview = false)
         barHits = f.hits
         barWidth = size[0]
         // The same place after a new picture (notifications come and go); one closed: the place now there.
@@ -5395,6 +5474,7 @@ class ScouterService : Service() {
             panelClose()
             Session.tunes = true
             Tunes.start(this, settings.tunesMode)
+            work.post(tunesTick) // its pulse from now, not at the idle tick's next look
             Log.i(TAG, "tunes: on (${settings.tunesMode})")
         } else {
             Session.tunes = false
@@ -5408,19 +5488,24 @@ class ScouterService : Service() {
     }
 
     // Each 60 ms: the music's pulse to the scene; the Tunes bar on the dashboard followed (and drawn again about five
-    // times a second) while it shows.
+    // times a second) while it shows. With neither, a look a second (it looks at once when Tunes starts and each time
+    // the header is drawn: header()), not sixteen times a second all day.
     private var tunesBar = false
     private var tunesFrames = 0
     private val tunesTick = object : Runnable {
         override fun run() {
-            work.postDelayed(this, 60)
+            work.removeCallbacks(this)
             val bar = !Session.tunes && settings.dashRows > 0 && Session.shown && settings.show == Settings.TERMINAL &&
                 Dashboard.layout(settings).widgets.any { it.type == Dashboard.TUNES }
             if (bar != tunesBar) {
                 tunesBar = bar
                 if (bar) Tunes.start(this@ScouterService, settings.tunesMode) else Tunes.stop()
             }
-            if (!Session.tunes && !bar) return
+            if (!Session.tunes && !bar) {
+                work.postDelayed(this, 1000)
+                return
+            }
+            work.postDelayed(this, 60)
             val (pulse, speed) = Tunes.tick(settings.tunesMode, settings.tunesBpm)
             if (Session.tunes) Native.tunesBeat(pulse, speed)
             if (bar && ++tunesFrames % 3 == 0) dash()
@@ -5596,9 +5681,14 @@ class ScouterService : Service() {
     }
 
     // The app's one notification: the state, no actions (Settings is the only control).
+    private var channelMade = false
     private fun notification(ongoing: Boolean = true): Notification {
-        val manager = getSystemService(NotificationManager::class.java)
-        manager.createNotificationChannel(NotificationChannel(CHANNEL, "Session", NotificationManager.IMPORTANCE_LOW))
+        noteBuilt = if (ongoing) noteKey() else ""
+        if (!channelMade) { // once per process (each call is a round trip to the system)
+            getSystemService(NotificationManager::class.java)
+                .createNotificationChannel(NotificationChannel(CHANNEL, "Session", NotificationManager.IMPORTANCE_LOW))
+            channelMade = true
+        }
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val line = stateLine()
         return Notification.Builder(this, CHANNEL)
@@ -5628,6 +5718,8 @@ class ScouterService : Service() {
         const val PARK_MS = 5 * 60_000L // a server's screen kept connected while another source shows
         const val CHANNEL = "session"
         const val NOTIFICATION = 1
+        const val NOTIFY_MS = 300L // the notification at most this often (Android's limit: 5 a second)
+        const val POLL_MS = 80L // the sessions' status after native changes at most this often
         // The X11 window in front on a server (its WM_CLASS line), for the look per window.
         const val WINDOW_CMD = "export DISPLAY=\"\${DISPLAY:-:0}\"; U=\$(id -u); if [ -z \"\$XAUTHORITY\" ] && " +
             "[ -f \"/run/user/\$U/gdm/Xauthority\" ]; then export XAUTHORITY=\"/run/user/\$U/gdm/Xauthority\"; fi; " +

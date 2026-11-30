@@ -161,7 +161,7 @@ class CopilotActivity : Activity() {
         for (t in turns) {
             val box = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                background = rounded(Ui.RAISED, dp(14).toFloat(), dp(1), Ui.STROKE)
+                background = rounded(Ui.RAISED, dp(14).toFloat())
                 setPadding(dp(12), dp(10), dp(12), dp(10))
             }
             box.addView(text("${fmt.format(java.util.Date(t.at))}  ·  ${t.question}", 12.5f, Ui.MUTED))

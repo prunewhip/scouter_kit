@@ -20,26 +20,36 @@ import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
 
-// The app's look: dark surfaces, rounded cards, one accent gradient. Plain Android views built in code (the app
-// has no UI library), so every screen uses these helpers.
+// The app's look, after Apple's dark interface: a true-black page, grouped surfaces in neutral greys, one blue tint,
+// the system's green / orange / red for states, semibold and bold type, capsule controls, hairline separators. Plain
+// Android views built in code (the app has no UI library), so every screen uses these helpers.
 object Ui {
-    const val BG = 0xFF07090D.toInt()
-    const val SURFACE = 0xFF10141B.toInt()
-    const val RAISED = 0xFF171C25.toInt()
-    const val STROKE = 0xFF242B38.toInt()
-    const val TEXT = 0xFFF3F5F9.toInt()
-    const val MUTED = 0xFF8D96A8.toInt()
-    const val FAINT = 0xFF5B6475.toInt()
-    const val ACCENT = 0xFF5EEAD4.toInt()
-    const val ACCENT2 = 0xFF818CF8.toInt()
-    const val ON_ACCENT = 0xFF05110F.toInt()
-    const val GOOD = 0xFF34D399.toInt()
-    const val WARN = 0xFFFBBF24.toInt()
-    const val BAD = 0xFFF87171.toInt()
+    const val BG = 0xFF000000.toInt() // systemBackground
+    const val SURFACE = 0xFF1C1C1E.toInt() // secondarySystemGroupedBackground: cards
+    const val RAISED = 0xFF2C2C2E.toInt() // tertiary: controls on a card (chips, fields, segments)
+    const val STROKE = 0xFF38383A.toInt() // opaqueSeparator
+    const val TEXT = 0xFFFFFFFF.toInt() // label
+    const val MUTED = 0xFF8E8E93.toInt() // systemGray: secondary text
+    const val FAINT = 0xFF636366.toInt() // systemGray2: hints
+    const val ACCENT = 0xFF0A84FF.toInt() // systemBlue
+    const val ACCENT2 = 0xFF5E5CE6.toInt() // systemIndigo
+    const val ON_ACCENT = 0xFFFFFFFF.toInt()
+    const val GOOD = 0xFF30D158.toInt() // systemGreen
+    const val WARN = 0xFFFF9F0A.toInt() // systemOrange
+    const val BAD = 0xFFFF453A.toInt() // systemRed
+    const val SELECTED = 0xFF636366.toInt() // a segmented control's chosen segment
+    const val TRACK = 0xFF39393D.toInt() // a switch's or slider's empty track
+    // Settings-style icon badges, one colour per kind (systemBlue, Green, Orange, Red, Purple, Pink, Teal, Indigo).
+    val BADGES = intArrayOf(0xFF0A84FF.toInt(), 0xFF30D158.toInt(), 0xFFFF9F0A.toInt(), 0xFFFF453A.toInt(),
+        0xFFBF5AF2.toInt(), 0xFFFF375F.toInt(), 0xFF40C8E0.toInt(), 0xFF5E5CE6.toInt())
 
-    val BOLD: Typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-    val BLACK: Typeface = Typeface.create("sans-serif", Typeface.BOLD)
+    val REGULAR: Typeface = Typeface.create(Typeface.DEFAULT, 400, false)
+    val MEDIUM: Typeface = Typeface.create(Typeface.DEFAULT, 500, false)
+    val BOLD: Typeface = Typeface.create(Typeface.DEFAULT, 600, false) // semibold: labels, headlines
+    val BLACK: Typeface = Typeface.create(Typeface.DEFAULT, 700, false) // bold: titles
     val MONO: Typeface = Typeface.MONOSPACE
+
+    fun badge(kind: String): Int = BADGES[Math.floorMod(kind.hashCode(), BADGES.size)]
 }
 
 fun Context.dp(v: Int): Int = (v * resources.displayMetrics.density + 0.5f).toInt()
@@ -51,8 +61,19 @@ fun rounded(color: Int, radius: Float, stroke: Int = 0, strokeColor: Int = 0): G
         if (stroke > 0) setStroke(stroke, strokeColor)
     }
 
+// The tint as a filled control: blue, a touch lighter at the top (lit from above, as Apple's filled buttons).
 fun accentGradient(radius: Float): GradientDrawable =
-    GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Ui.ACCENT, Ui.ACCENT2)).apply { cornerRadius = radius }
+    GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(0xFF2D95FF.toInt(), Ui.ACCENT)).apply { cornerRadius = radius }
+
+// Glass, as Apple's floating bars: a dark, nearly opaque fill, lit at the top edge (a soft sheen), with a fine light
+// rim; the capsule's radius given.
+fun Context.glass(radius: Float): Drawable {
+    val fill = rounded(0xF01C1C1E.toInt(), radius, 1, 0x26FFFFFF)
+    val sheen = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(0x1AFFFFFF, 0x00FFFFFF, 0x00FFFFFF)).apply {
+        cornerRadius = radius
+    }
+    return android.graphics.drawable.LayerDrawable(arrayOf<Drawable>(fill, sheen))
+}
 
 // A touch ripple over a background.
 fun ripple(content: Drawable, radius: Float): RippleDrawable =
@@ -93,8 +114,8 @@ fun Activity.page(): LinearLayout {
 fun Context.header(title: String, subtitle: String, action: String? = null, onAction: () -> Unit = {}): View {
     val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
     val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-    texts.addView(text(title, 30f, Ui.TEXT, Ui.BLACK).apply { letterSpacing = -0.02f })
-    texts.addView(text(subtitle, 13f, Ui.MUTED))
+    texts.addView(text(title, 34f, Ui.TEXT, Ui.BLACK).apply { letterSpacing = -0.012f }) // a large title
+    texts.addView(text(subtitle, 15f, Ui.MUTED))
     row.addView(texts, lp(0, weight = 1f))
     if (action != null) row.addView(chip(action, false, onAction))
     row.setPadding(dp(4), dp(6), dp(4), dp(18))
@@ -154,33 +175,29 @@ fun View.foldLongText() {
         typeface != Ui.MONO && text?.contains('\n') != true) foldable()
 }
 
-// A card's surface: lit a little from above (a soft gradient), so the cards sit on the page instead of lying flat.
-fun Context.surface(radius: Float): GradientDrawable =
-    GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(0xFF141A23.toInt(), 0xFF0E1218.toInt())).apply {
-        cornerRadius = radius
-        setStroke(dp(1), Ui.STROKE)
-    }
+// A card's surface: the grouped grey on the black page, no outline (the contrast is the edge).
+fun Context.surface(radius: Float): GradientDrawable = rounded(Ui.SURFACE, radius)
 
 // A rounded surface holding a column; `title` above its content in small capitals.
 fun Context.card(title: String? = null, hint: String? = null): LinearLayout {
     val card = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        background = surface(dp(24).toFloat())
+        background = surface(dp(22).toFloat())
         setPadding(dp(18), dp(16), dp(18), dp(16))
-        layoutParams = lp().apply { bottomMargin = dp(14) }
+        layoutParams = lp().apply { bottomMargin = dp(16) }
     }
-    if (title != null) card.addView(text(title.uppercase(), 11.5f, Ui.MUTED, Ui.BOLD).apply {
-        letterSpacing = 0.14f
+    if (title != null) card.addView(text(title.uppercase(), 12.5f, Ui.MUTED, Ui.BOLD).apply {
+        letterSpacing = 0.06f
         setPadding(0, 0, 0, dp(if (hint == null) 8 else 2))
     })
     if (hint != null) card.addView(text(hint, 13f, Ui.FAINT).apply { setPadding(0, 0, 0, dp(8)); foldable() })
     return card
 }
 
-// A small pill: an outlined button, or filled with the accent when `on`.
-fun Context.chip(label: String, on: Boolean, onClick: (() -> Unit)? = null): TextView = text(label, 13.5f, if (on) Ui.ON_ACCENT else Ui.TEXT, Ui.BOLD).apply {
-    val r = dp(18).toFloat()
-    val base = if (on) accentGradient(r) else rounded(Ui.RAISED, r, dp(1), Ui.STROKE)
+// A small capsule: grey, or filled with the tint when `on`.
+fun Context.chip(label: String, on: Boolean, onClick: (() -> Unit)? = null): TextView = text(label, 14f, if (on) Ui.ON_ACCENT else Ui.TEXT, Ui.BOLD).apply {
+    val r = dp(100).toFloat() // a capsule at any height
+    val base = if (on) accentGradient(r) else rounded(Ui.RAISED, r)
     background = if (onClick != null) ripple(base, r) else base
     setPadding(dp(14), dp(8), dp(14), dp(8))
     gravity = Gravity.CENTER
@@ -195,21 +212,21 @@ fun Context.statusPill(label: String, dot: Int): TextView = text("●  $label", 
     val span = android.text.SpannableString(text)
     span.setSpan(android.text.style.ForegroundColorSpan(dot), 0, 1, 0)
     text = span
-    background = rounded(Ui.RAISED, dp(14).toFloat(), dp(1), Ui.STROKE)
+    background = rounded(Ui.RAISED, dp(100).toFloat())
     setPadding(dp(11), dp(6), dp(12), dp(6))
 }
 
-// A wide button: primary (the accent), plain, or danger.
-fun Context.button(label: String, kind: Int = 1, onClick: () -> Unit): TextView = text(label, 15f, Ui.TEXT, Ui.BOLD).apply {
-    val r = dp(16).toFloat()
+// A wide capsule button: primary (filled with the tint), plain (grey, the tint's words) or danger (grey, red words).
+fun Context.button(label: String, kind: Int = 1, onClick: () -> Unit): TextView = text(label, 16.5f, Ui.TEXT, Ui.BOLD).apply {
+    val r = dp(100).toFloat()
     val base = when (kind) {
         0 -> accentGradient(r).also { setTextColor(Ui.ON_ACCENT) }
-        2 -> rounded(0x1FF87171, r, dp(1), 0x66F87171).also { setTextColor(Ui.BAD) }
-        else -> rounded(Ui.RAISED, r, dp(1), Ui.STROKE)
+        2 -> rounded(Ui.RAISED, r).also { setTextColor(Ui.BAD) }
+        else -> rounded(Ui.RAISED, r).also { setTextColor(Ui.ACCENT) }
     }
     background = ripple(base, r)
     gravity = Gravity.CENTER
-    setPadding(dp(16), dp(14), dp(16), dp(14))
+    setPadding(dp(18), dp(14), dp(18), dp(14))
     layoutParams = lp().apply { topMargin = dp(8) }
     setOnClickListener { onClick() }
     pressable(0.98f)
@@ -227,20 +244,45 @@ fun Context.toggle(title: String, sub: String?, value: Boolean, onChange: (Boole
         setPadding(0, dp(10), 0, dp(10))
     }
     val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-    texts.addView(text(title, 15.5f, Ui.TEXT, Ui.BOLD))
-    if (sub != null) texts.addView(text(sub, 12.5f, Ui.MUTED))
+    texts.addView(text(title, 16.5f, Ui.TEXT, Ui.REGULAR))
+    if (sub != null) texts.addView(text(sub, 13f, Ui.MUTED))
     row.addView(texts, lp(0, weight = 1f).apply { rightMargin = dp(12) })
-    val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
     val s = Switch(this).apply {
         isChecked = value
-        thumbTintList = ColorStateList(states, intArrayOf(Ui.ACCENT, 0xFFC9CED8.toInt()))
-        trackTintList = ColorStateList(states, intArrayOf(0x665EEAD4, Ui.STROKE))
+        appleSwitch(this)
         setOnCheckedChangeListener { _, on -> onChange(on) }
     }
     row.addView(s)
     row.setOnClickListener { s.toggle() }
     toggleRows[s] = row
     return s
+}
+
+// A switch as Apple draws one: a 51 x 31 capsule, green when on, a white knob that slides.
+fun Context.appleSwitch(s: Switch) {
+    fun track(color: Int) = GradientDrawable().apply {
+        setColor(color)
+        cornerRadius = dp(16).toFloat()
+        setSize(dp(51), dp(31))
+    }
+    s.trackDrawable = android.graphics.drawable.StateListDrawable().apply {
+        setEnterFadeDuration(160)
+        setExitFadeDuration(160)
+        addState(intArrayOf(-android.R.attr.state_enabled), track(0xFF2A2A2D.toInt()))
+        addState(intArrayOf(android.R.attr.state_checked), track(Ui.GOOD))
+        addState(intArrayOf(), track(Ui.TRACK))
+    }
+    val knob = GradientDrawable().apply {
+        shape = GradientDrawable.OVAL
+        setColor(Color.WHITE)
+        setSize(dp(27), dp(27))
+    }
+    s.thumbDrawable = android.graphics.drawable.InsetDrawable(knob, dp(2))
+    s.thumbTintList = null
+    s.trackTintList = null
+    s.showText = false
+    s.switchMinWidth = dp(51)
+    s.switchPadding = 0
 }
 
 // The rows that toggle() made, so the caller can place them (toggle() returns the switch).
@@ -253,18 +295,16 @@ fun Context.slider(title: String, min: Int, max: Int, value: Int, format: (Int) 
                    live: (Int) -> Unit = {}, commit: (Int) -> Unit): View {
     val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(10), 0, dp(6)) }
     val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-    val shown = text(format(value), 14f, Ui.ACCENT, Ui.BOLD)
-    top.addView(text(title, 15.5f, Ui.TEXT, Ui.BOLD), lp(0, weight = 1f))
+    val shown = text(format(value), 15f, Ui.MUTED, Ui.MEDIUM)
+    top.addView(text(title, 16.5f, Ui.TEXT, Ui.REGULAR), lp(0, weight = 1f))
     top.addView(shown)
     box.addView(top)
     box.addView(SeekBar(this).apply {
         this.min = min
         this.max = max
         progress = value.coerceIn(min, max)
-        progressTintList = ColorStateList.valueOf(Ui.ACCENT)
-        thumbTintList = ColorStateList.valueOf(Ui.ACCENT)
-        progressBackgroundTintList = ColorStateList.valueOf(Ui.STROKE)
-        setPadding(dp(4), dp(10), dp(4), dp(4))
+        appleSlider(this)
+        setPadding(dp(14), dp(12), dp(14), dp(6))
         setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(bar: SeekBar, v: Int, user: Boolean) {
                 shown.text = format(v)
@@ -277,26 +317,56 @@ fun Context.slider(title: String, min: Int, max: Int, value: Int, format: (Int) 
     return box
 }
 
-// A segmented choice: options as (key, label); the selected one filled with the accent.
+// A thin slider as Apple draws one: a 4 dp track, the tint up to the value, a white knob.
+fun Context.appleSlider(bar: SeekBar) {
+    fun line(color: Int) = GradientDrawable().apply {
+        setColor(color)
+        cornerRadius = dp(2).toFloat()
+        setSize(1, dp(4))
+    }
+    val layers = android.graphics.drawable.LayerDrawable(arrayOf<Drawable>(line(Ui.TRACK),
+        android.graphics.drawable.ClipDrawable(line(Ui.ACCENT), Gravity.START, android.graphics.drawable.ClipDrawable.HORIZONTAL)))
+    layers.setId(0, android.R.id.background)
+    layers.setId(1, android.R.id.progress)
+    bar.progressDrawable = layers
+    bar.thumb = GradientDrawable().apply {
+        shape = GradientDrawable.OVAL
+        setColor(Color.WHITE)
+        setSize(dp(26), dp(26))
+        setStroke(1, 0x33000000)
+    }
+    bar.thumbOffset = dp(13)
+    bar.progressTintList = null
+    bar.thumbTintList = null
+    bar.progressBackgroundTintList = null
+    bar.splitTrack = false
+    bar.minHeight = dp(4)
+    bar.maxHeight = dp(4)
+}
+
+// A segmented control as Apple draws one: a grey capsule, the chosen segment a lighter grey under bold words.
 fun Context.segmented(options: List<Pair<String, String>>, selected: String, onSelect: (String) -> Unit): View {
     val row = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
-        background = rounded(Ui.RAISED, dp(16).toFloat(), dp(1), Ui.STROKE)
-        setPadding(dp(4), dp(4), dp(4), dp(4))
+        background = rounded(Ui.RAISED, dp(11).toFloat())
+        setPadding(dp(2), dp(2), dp(2), dp(2))
         layoutParams = lp().apply { topMargin = dp(6); bottomMargin = dp(6) }
     }
     var current = selected
     val labels = mutableListOf<TextView>()
     fun paint() = options.forEachIndexed { i, (key, _) ->
         val on = key == current
-        labels[i].background = if (on) accentGradient(dp(12).toFloat()) else null
-        labels[i].setTextColor(if (on) Ui.ON_ACCENT else Ui.MUTED)
+        labels[i].background = if (on) rounded(Ui.SELECTED, dp(9).toFloat()) else null
+        labels[i].elevation = if (on) dp(1).toFloat() else 0f
+        labels[i].setTextColor(Ui.TEXT)
+        labels[i].typeface = if (on) Ui.BOLD else Ui.MEDIUM
     }
     for ((key, label) in options) {
-        val t = text(label, 13.5f, Ui.MUTED, Ui.BOLD).apply {
+        val t = text(label, 13.5f, Ui.TEXT, Ui.MEDIUM).apply {
             gravity = Gravity.CENTER
-            setPadding(dp(6), dp(10), dp(6), dp(10))
+            setPadding(dp(6), dp(8), dp(6), dp(8))
             setOnClickListener {
+                if (current != key) performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
                 current = key
                 paint()
                 onSelect(key)
@@ -316,10 +386,10 @@ fun Context.choiceRow(title: String, value: String, onClick: (TextView) -> Unit)
         gravity = Gravity.CENTER_VERTICAL
         setPadding(0, dp(12), 0, dp(12))
     }
-    val v = text(value, 14f, Ui.ACCENT, Ui.BOLD)
-    row.addView(text(title, 15.5f, Ui.TEXT, Ui.BOLD), lp(0, weight = 1f))
+    val v = text(value, 16f, Ui.MUTED, Ui.REGULAR)
+    row.addView(text(title, 16.5f, Ui.TEXT, Ui.REGULAR), lp(0, weight = 1f))
     row.addView(v)
-    row.addView(text("  ›", 18f, Ui.FAINT))
+    row.addView(text("  ›", 20f, Ui.FAINT))
     row.setOnClickListener { onClick(v) }
     return row
 }
@@ -332,8 +402,8 @@ fun Context.field(label: String, value: String, hint: String = "", numeric: Bool
         this.hint = hint
         setTextColor(Ui.TEXT)
         setHintTextColor(Ui.FAINT)
-        textSize = 15f
-        background = rounded(Ui.RAISED, dp(14).toFloat(), dp(1), Ui.STROKE)
+        textSize = 16f
+        background = rounded(Ui.RAISED, dp(12).toFloat())
         setPadding(dp(14), dp(12), dp(14), dp(12))
         inputType = when {
             numeric -> InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_SIGNED
@@ -352,11 +422,11 @@ val fieldLabels = java.util.WeakHashMap<EditText, String>()
 
 // Adds the field with its label above it.
 fun LinearLayout.addField(e: EditText) {
-    fieldLabels[e]?.let { addView(context.text(it, 13f, Ui.MUTED, Ui.BOLD).apply { setPadding(context.dp(2), context.dp(10), 0, context.dp(6)) }) }
+    fieldLabels[e]?.let { addView(context.text(it, 13f, Ui.MUTED, Ui.MEDIUM).apply { setPadding(context.dp(4), context.dp(10), 0, context.dp(6)) }) }
     addView(e, lp())
 }
 
-// A thin rule between groups in a card.
+// A hairline between groups in a card (one pixel, as Apple's separators).
 fun LinearLayout.rule() = addView(View(context).apply { setBackgroundColor(Ui.STROKE) },
     lp(h = 1).apply { topMargin = context.dp(6); bottomMargin = context.dp(6) })
 
@@ -373,7 +443,7 @@ fun Context.chipRow(vararg chips: View): View {
 
 // A frame with rounded corners that clips its child (the terminal preview).
 fun Context.clipFrame(child: View, heightDp: Int): FrameLayout = FrameLayout(this).apply {
-    background = rounded(0xFF000000.toInt(), dp(18).toFloat(), dp(1), Ui.STROKE)
+    background = rounded(0xFF000000.toInt(), dp(18).toFloat(), 1, Ui.STROKE)
     clipToOutline = true
     outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
     addView(child, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -441,7 +511,7 @@ class LayoutEditor(context: Context, private val aspect: Float, x: Int, y: Int, 
         pic.set(area.left + area.width() * px / 100, area.top + area.height() * py / 100,
             area.left + area.width() * (px + pw) / 100, area.top + area.height() * (py + ph) / 100)
         paint.style = android.graphics.Paint.Style.FILL
-        paint.color = 0x335EEAD4
+        paint.color = 0x330A84FF
         canvas.drawRoundRect(pic, 8 * d, 8 * d, paint)
         paint.style = android.graphics.Paint.Style.STROKE
         paint.strokeWidth = 2 * d
@@ -787,9 +857,14 @@ fun LinearLayout.section(title: String, key: String, icon: String? = null, open:
         gravity = Gravity.CENTER_VERTICAL
         setPadding(0, c.dp(2), 0, c.dp(2))
     }
-    if (icon != null) head.addView(IconView(c, icon, 20, Ui.ACCENT), lp(ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = c.dp(12) })
-    head.addView(c.text(title, 16f, Ui.TEXT, Ui.BOLD), lp(0, weight = 1f))
-    val chevron = IconView(c, "chevron", 18, Ui.MUTED)
+    // The icon in a coloured rounded square, white, as Apple's Settings shows its rows.
+    if (icon != null) head.addView(FrameLayout(c).apply {
+        background = rounded(Ui.badge(icon), c.dp(8).toFloat())
+        addView(IconView(c, icon, 18, Color.WHITE), FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+    }, LinearLayout.LayoutParams(c.dp(30), c.dp(30)).apply { rightMargin = c.dp(12) })
+    head.addView(c.text(title, 17f, Ui.TEXT, Ui.BOLD), lp(0, weight = 1f))
+    val chevron = IconView(c, "chevron", 18, Ui.FAINT)
     head.addView(chevron)
     card.addView(head)
     val body = LinearLayout(c).apply {
@@ -824,9 +899,9 @@ val sectionHeads = java.util.WeakHashMap<View, View>()
 val sectionTitles = java.util.WeakHashMap<View, String>()
 
 // A small heading inside a card.
-fun Context.subhead(label: String): TextView = text(label.uppercase(), 11f, Ui.FAINT, Ui.BOLD).apply {
-    letterSpacing = 0.14f
-    setPadding(0, dp(12), 0, dp(2))
+fun Context.subhead(label: String): TextView = text(label.uppercase(), 12f, Ui.MUTED, Ui.BOLD).apply {
+    letterSpacing = 0.06f
+    setPadding(0, dp(14), 0, dp(2))
 }
 
 // A round button with an icon and a word under it, lit (the accent) while on.
@@ -857,8 +932,8 @@ class RoundAction(context: Context, icon: String, label: String, onClick: () -> 
         if (key == shown) return
         shown = key
         val r = context.dp(29).toFloat()
-        disc.background = ripple(if (on) accentGradient(r) else rounded(Ui.RAISED, r, context.dp(1), Ui.STROKE), r)
-        disc.elevation = if (on) context.dp(6).toFloat() else 0f
+        disc.background = ripple(if (on) accentGradient(r) else rounded(Ui.RAISED, r), r)
+        disc.elevation = 0f
         glyph.color = if (on) Ui.ON_ACCENT else Ui.TEXT
         if (icon != null) glyph.kind = icon
         if (label != null) word.text = label
@@ -899,14 +974,14 @@ class GridTile(context: Context, icon: String, title: String, onClick: () -> Uni
         val key = "$state|$sub|$dotColor"
         if (key == shown) return
         shown = key
-        val r = context.dp(20).toFloat()
+        val r = context.dp(22).toFloat()
         val d = context.dp(1)
         background = when (state) {
             STATE_ON -> ripple(accentGradient(r), r)
             STATE_NONE -> rounded(0, r).apply { setStroke(d, Ui.STROKE, context.dp(5).toFloat(), context.dp(4).toFloat()) }
-            else -> ripple(rounded(Ui.RAISED, r, d, Ui.STROKE), r)
+            else -> ripple(rounded(Ui.SURFACE, r), r)
         }
-        elevation = if (state == STATE_ON) context.dp(8).toFloat() else 0f
+        elevation = 0f
         val fg = when (state) {
             STATE_ON -> Ui.ON_ACCENT
             STATE_NONE -> Ui.FAINT
@@ -914,7 +989,7 @@ class GridTile(context: Context, icon: String, title: String, onClick: () -> Uni
         }
         glyph.color = fg
         head.setTextColor(fg)
-        line.setTextColor(if (state == STATE_ON) 0xCC05110F.toInt() else Ui.FAINT)
+        line.setTextColor(if (state == STATE_ON) 0xCCFFFFFF.toInt() else Ui.MUTED)
         line.text = sub
         dot.background = if (dotColor != 0) rounded(dotColor, context.dp(4).toFloat()) else null
     }
@@ -931,7 +1006,7 @@ fun Context.banner(icon: String, message: String, action: String?, colour: Int =
     val row = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        background = rounded((colour and 0xFFFFFF) or 0x1F000000, dp(16).toFloat(), dp(1), (colour and 0xFFFFFF) or 0x55000000)
+        background = rounded((colour and 0xFFFFFF) or 0x26000000, dp(16).toFloat())
         setPadding(dp(14), dp(10), dp(10), dp(10))
         layoutParams = lp().apply { topMargin = dp(8) }
     }
@@ -947,7 +1022,7 @@ fun Context.banner(icon: String, message: String, action: String?, colour: Int =
 // picture (a secure surface: it never films itself into the screen sharing); over it the source's name and each
 // arm's battery; a word in the middle while nothing shows. A tap opens its tab.
 class GlassesView(context: Context, val terminal: TerminalView, val picture: View) : FrameLayout(context) {
-    private val name = context.text("", 11.5f, Ui.TEXT, Ui.BOLD).apply { letterSpacing = 0.12f }
+    private val name = context.text("", 11.5f, Ui.TEXT, Ui.BOLD).apply { letterSpacing = 0.08f }
     private val middle = context.text("", 15f, Ui.MUTED, Ui.BOLD).apply { gravity = Gravity.CENTER }
     private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
     private val box = android.graphics.RectF()
@@ -959,7 +1034,7 @@ class GlassesView(context: Context, val terminal: TerminalView, val picture: Vie
     private var dotColour = Ui.FAINT
 
     init {
-        background = rounded(0xFF000000.toInt(), context.dp(22).toFloat(), context.dp(1), Ui.STROKE)
+        background = rounded(0xFF000000.toInt(), context.dp(24).toFloat(), 1, Ui.STROKE)
         clipToOutline = true
         outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
         setWillNotDraw(false)
@@ -972,7 +1047,7 @@ class GlassesView(context: Context, val terminal: TerminalView, val picture: Vie
         })
         addView(picture, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER))
         addView(middle, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER))
-        name.background = rounded(0xCC0B0F14.toInt(), context.dp(10).toFloat())
+        name.background = rounded(0xCC1C1C1E.toInt(), context.dp(100).toFloat())
         name.setPadding(context.dp(9), context.dp(4), context.dp(10), context.dp(4))
         addView(name, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START).apply {
             leftMargin = context.dp(12)
@@ -1034,7 +1109,7 @@ class GlassesView(context: Context, val terminal: TerminalView, val picture: Vie
             box.set(x - bw, top, x - 2 * d, top + bh)
             paint.style = android.graphics.Paint.Style.STROKE
             paint.strokeWidth = 1.4f * d
-            paint.color = if (live) 0xFFAEB6C6.toInt() else Ui.FAINT
+            paint.color = if (live) 0xFFAEAEB2.toInt() else Ui.FAINT
             canvas.drawRoundRect(box, 3 * d, 3 * d, paint)
             paint.style = android.graphics.Paint.Style.FILL
             canvas.drawRect(x - 2 * d, top + bh * 0.32f, x - 0.5f * d, top + bh * 0.68f, paint)

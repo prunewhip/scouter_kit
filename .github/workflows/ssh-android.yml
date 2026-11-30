@@ -8,7 +8,8 @@ name: SSH Scouter Android
 
 on:
   push:
-    branches: [phone-termux-screen]
+    # vox-verify: checks only (the host tests, the build, the emulator tour); nothing is published from it.
+    branches: [phone-termux-screen, vox-verify]
     paths:
       - "examples/ssh/**"
       - "src/**"
@@ -155,6 +156,9 @@ jobs:
           path: ${{ runner.temp }}/out/*.apk
 
       - name: Publish the prerelease scouter-phone-latest
+        # Only the app's own branch: a check run from another branch (or a manual run there) never replaces the
+        # APK the phone installs.
+        if: github.ref == 'refs/heads/phone-termux-screen'
         env:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ steps.apk.outputs.sha }}
@@ -178,3 +182,38 @@ jobs:
             --title "SSH Scouter for the phone (latest test build)" --notes "$notes" \
             "$RUNNER_TEMP/out/scouter-phone.apk" "$RUNNER_TEMP/out/scouter-phone-emulated-debug.apk" \
             examples/ssh/termux/scouter.sh
+
+  # The app on an Android emulator: its emulated flavour (two emulated arms inside the app, no glasses), each screen
+  # opened and scrolled, saved as PNGs (artifact vox-tour) to look at; a crash on the way fails the run.
+  tour:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: examples/ssh/tools
+      - uses: actions/download-artifact@v4
+        with:
+          name: scouter-phone
+          path: apk
+      - name: KVM for the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: The tour (Android 14, x86_64 with ARM translation, Pixel 6)
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: bash examples/ssh/tools/tour.sh apk/scouter-phone-emulated-debug.apk "$RUNNER_TEMP/tour"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vox-tour
+          path: ${{ runner.temp }}/tour

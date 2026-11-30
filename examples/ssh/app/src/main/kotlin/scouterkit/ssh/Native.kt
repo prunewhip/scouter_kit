@@ -156,16 +156,13 @@ object Native {
     @JvmStatic external fun brightnessRead(): IntArray
     // Per arm (left, right): interval µs, packets, resent, queued, firmware (major<<16|minor<<8|patch)
     @JvmStatic external fun linkStats(): IntArray
-    // Per arm (left, right): battery mA (positive: discharging), mV, percent
-    @JvmStatic external fun powerStats(): IntArray
-    // Per arm (left, right), 6 each: connected, IN_CASE, CHARGE (0 no, 1 charging, 2 complete), BATT_MA, BATT_PCT,
-    // CASE_LID (1 closed); -1 unknown. Blocks while the arms answer.
-    // full false: only connected and IN_CASE (the rest -1), a read per arm.
-    @JvmStatic external fun caseStats(full: Boolean): IntArray
+    // Per arm (left, right), ARM_STATS each: connected, IN_CASE, CHARGE (0 no, 1 charging, 2 complete), BATT_MA
+    // (positive: discharging), BATT_PCT, CASE_LID (1 closed), BATT_MV, BRIGHTNESS; -1 unknown. One Bluetooth request
+    // per arm; blocks while the arms answer (never on the service's work thread).
+    @JvmStatic external fun armStats(): IntArray
+    const val ARM_STATS = 8
     // The display off (nothing shows; the TouchBar still reports) or on again.
     @JvmStatic external fun blank(on: Boolean)
-    // Left %, right %, left charging, right charging (-1 unknown); blocks while the arms answer.
-    @JvmStatic external fun battery(): IntArray
     const val SCREEN_SHOWN = 0
     const val SCREEN_SAME = 1
     const val SCREEN_HIDDEN = 2 // in the case or folded: the panels are off

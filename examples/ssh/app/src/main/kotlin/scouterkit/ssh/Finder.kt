@@ -98,7 +98,7 @@ object Finder {
                     n++
                     val row = LinearLayout(a).apply {
                         orientation = LinearLayout.VERTICAL
-                        background = ripple(rounded(Ui.SURFACE, a.dp(14).toFloat(), a.dp(1), Ui.STROKE), a.dp(14).toFloat())
+                        background = ripple(rounded(Ui.SURFACE, a.dp(14).toFloat()), a.dp(14).toFloat())
                         setPadding(a.dp(14), a.dp(10), a.dp(14), a.dp(10))
                         setOnClickListener {
                             d.dismiss()
