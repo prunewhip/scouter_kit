@@ -239,14 +239,15 @@ def vad(model, thr, pause_ms=600, min_speech=0.25):
     return sherpa_onnx.VoiceActivityDetector(c, buffer_size_in_seconds=60)
 
 
-def hear(audio, silero, boost=6.0, auto=True, second_chance=True, sensitivity=6, pause_ms=600):
+def hear(audio, silero, boost=6.0, auto=True, second_chance=True, sensitivity=6, pause_ms=600, floor0=-70.0):
     """Listen.hear on a recording: the phrases it would queue, as (from, to, quiet) in samples, already padded
-    (0.25 s before, 0.1 s after) the way emit() cuts them, plus (start, end) of the detector's own segment."""
+    (0.25 s before, 0.1 s after) the way emit() cuts them, plus (start, end) of the detector's own segment.
+    floor0: the room's quiet level Listen has learned by then (it keeps following it while it runs)."""
     import numpy as np
     t = threshold(sensitivity)
     main = vad(silero, t, pause_ms)
     second = vad(silero, max(0.15, t - 0.2), pause_ms, 0.3) if second_chance else None
-    floor = -70.0
+    floor = floor0
     out, mains, quiets = [], [], []
     total, fill = 0, 0
     window = np.zeros(512, dtype=np.float32)
@@ -776,6 +777,26 @@ def audio_of(cell):
     return x
 
 
+def pink(n, rng, dbfs):
+    """n samples of 1/f noise at dbfs (a room through a microphone)."""
+    import numpy as np
+    spec = np.fft.rfft(rng.standard_normal(n))
+    f = np.arange(len(spec), dtype=np.float64)
+    f[0] = 1.0
+    y = np.fft.irfft(spec / np.sqrt(f), n=n)
+    return (y * 10 ** (dbfs / 20) / max(1e-9, np.sqrt(np.mean(y ** 2)))).astype(np.float32)
+
+
+def room_floor(x, seconds=60):
+    """The quiet level Listen would have learned of a recording: its 10th-percentile 0.1 s level (dBFS)."""
+    import numpy as np
+    n = min(len(x), int(seconds * RATE)) // 1600 * 1600
+    if n == 0:
+        return -70.0
+    levels = [db(float(np.sqrt(np.mean(b.astype(np.float64) ** 2)))) for b in x[:n].reshape(-1, 1600)]
+    return float(min(-20.0, max(-100.0, np.percentile(levels, 10))))
+
+
 def soft_far(x, seed):
     """A soft voice across a room: speech at -42 dBFS, a short room reverb (RT60 0.35 s) and a quiet room's noise
     (-62 dBFS pink); deterministic."""
@@ -786,12 +807,7 @@ def soft_far(x, seed):
     rir[0] = 1.0
     y = np.convolve(x, rir / np.sqrt(np.sum(rir ** 2)))[:len(x)]
     y *= 10 ** (-42 / 20) / max(1e-9, np.sqrt(np.mean(y ** 2)))
-    spec = np.fft.rfft(rng.standard_normal(len(y)))
-    f = np.arange(len(spec), dtype=np.float64)
-    f[0] = 1.0
-    pink = np.fft.irfft(spec / np.sqrt(f), n=len(y))  # 1/f power
-    pink *= 10 ** (-62 / 20) / max(1e-9, np.sqrt(np.mean(pink ** 2)))
-    return (y + pink).astype(np.float32)
+    return (y + pink(len(y), rng, -62)).astype(np.float32)
 
 
 def asr_sets(d, sets, n):
@@ -829,11 +845,15 @@ def cmd_asr(a):
             if "direct" in a.modes:
                 direct.append((row["text"], asr.timed(x)[0]))
             if "listen" in a.modes:
-                # As Listen would get it: a second of the room before, 1.2 s after.
-                pad = soft_far(np.zeros(RATE), 10_000 + i)[:RATE] if name == "soft" else np.zeros(RATE, dtype=np.float32)
-                stream = np.concatenate([pad, x, pad[:int(RATE * 1.2)]]).astype(np.float32)
+                # As Listen would get it: the room (a quiet one, -66 dBFS; the soft voice's, -62) 2 s before and
+                # 3 s after (its quiet-phrase check waits 1.5 s), under the speech too, with the room's level
+                # learned already (Listen follows it all along).
+                level = -62.0 if name == "soft" else -66.0
+                rng = np.random.default_rng(20_000 + i)
+                body = x if name == "soft" else x + pink(len(x), rng, level)
+                stream = np.concatenate([pink(2 * RATE, rng, level), body, pink(3 * RATE, rng, level)]).astype(np.float32)
                 said = []
-                for lo, hi, quiet, _, _ in hear(stream, silero):
+                for lo, hi, quiet, _, _ in hear(stream, silero, floor0=level):
                     t = asr.timed(stream[lo:hi])[0]
                     if usable(t, quiet):
                         said.append(t)
@@ -867,7 +887,7 @@ def cmd_speakers(a):
         length = len(x) / RATE
         ref = [(s, min(e, length), k) for s, e, k in zip(row["timestamps_start"], row["timestamps_end"], row["speakers"]) if s < length]
         t0 = time.perf_counter()
-        phrases = hear(x, silero)
+        phrases = hear(x, silero, floor0=room_floor(x))
         lines = []
         for k, (lo, hi, quiet, a0, b0) in enumerate(phrases):
             s = x[lo:hi]
