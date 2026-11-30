@@ -21,8 +21,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 //   adb shell dumpsys activity service <app>/scouterkit.ssh.ScouterService llm start [meeting|mine|all] [cpu|gpu|both] [names...]
 //   ... llm status | llm stop | llm report
 // mine: jobs of the owner's own (llm-test/jobs.json, made from their real transcripts and kept on the phone only):
-// {"jobs": [{"name", "kind": ask|search|catchup|notes, "user": the text Vox would send, "wants": [{"what",
-// "any": [words, or "@says_not"], "not": false}]}]}
+// {"jobs": [{"name", "kind": ask|search|catchup|notes, "user": the text Vox would send, "system": another prompt to
+// try in place of the kind's (optional), "wants": [{"what", "any": [words, or "@says_not"], "not": false}]}]}
 // The report: Android/data/<app>/files/llm-check.json (each answer in full) and llm-check.txt, and the log.
 object LlmCheck {
     private val going = AtomicBoolean(false)
@@ -145,7 +145,8 @@ object LlmCheck {
                 else -> Meetings.ASK to { t: Boolean -> if (t) 1200 else 400 }
             }
             val w = j.getJSONArray("wants")
-            Job(MINE + j.getString("name"), system, j.getString("user"), tokens, (0 until w.length()).map { k ->
+            val prompt = j.optString("system").ifBlank { system }
+            Job(MINE + j.getString("name"), prompt, j.getString("user"), tokens, (0 until w.length()).map { k ->
                 val x = w.getJSONObject(k)
                 val words = x.getJSONArray("any")
                 val any = (0 until words.length()).flatMap { n ->
