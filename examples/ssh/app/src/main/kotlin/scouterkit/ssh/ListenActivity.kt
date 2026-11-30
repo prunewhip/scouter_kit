@@ -1297,7 +1297,8 @@ class ListenActivity : Activity(), HearingCheck.Ui {
         // The models tried on Vox's own jobs (LlmCheck): scored answers, speed, memory.
         val t = card("Test the models", "Each downloaded model answers Vox's questions about a made-up meeting with known " +
             "facts and writes its notes: a score, its speed and memory. A few minutes a model; Listen waits meanwhile. " +
-            "To try other models or quantizations, put GGUF files in Android/data/$packageName/files/llm-test.")
+            "To try other models or quantizations, put GGUF files in Android/data/$packageName/files/llm-test." +
+            if (LlmCheck.hasFileJobs(this)) " Your own question set there (jobs.json) runs too." else "")
         t.addView(text(if (LlmCheck.running) LlmCheck.status else LlmCheck.last(this) ?: "Not run yet.", 12f, Ui.MUTED)
             .apply { setPadding(0, dp(4), 0, dp(2)) })
         t.addView(button(if (LlmCheck.running) "Stop the test" else "Test the models", if (LlmCheck.running) DANGER else PLAIN) {

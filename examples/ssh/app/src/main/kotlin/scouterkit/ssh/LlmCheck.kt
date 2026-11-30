@@ -18,8 +18,11 @@ import java.util.concurrent.atomic.AtomicBoolean
 // question across days, and the meeting's notes. Each answer is scored on those facts (the notes on their sections
 // too), with the model's load time, memory, reading and writing speed, on the CPU or the GPU. Started from the AI
 // models page, or over adb (the service's dump; nothing exported):
-//   adb shell dumpsys activity service <app>/scouterkit.ssh.ScouterService llm start [cpu|gpu|both] [names...]
+//   adb shell dumpsys activity service <app>/scouterkit.ssh.ScouterService llm start [meeting|mine|all] [cpu|gpu|both] [names...]
 //   ... llm status | llm stop | llm report
+// mine: jobs of the owner's own (llm-test/jobs.json, made from their real transcripts and kept on the phone only):
+// {"jobs": [{"name", "kind": ask|search|catchup|notes, "user": the text Vox would send, "wants": [{"what",
+// "any": [words, or "@says_not"], "not": false}]}]}
 // The report: Android/data/<app>/files/llm-check.json (each answer in full) and llm-check.txt, and the log.
 object LlmCheck {
     private val going = AtomicBoolean(false)
@@ -128,6 +131,39 @@ object LlmCheck {
         )
     }
 
+    // The owner's own jobs (see the top), each with the prompt and room of its kind.
+    private fun fileJobs(c: Context): List<Job> {
+        val f = File(c.getExternalFilesDir("llm-test") ?: return emptyList(), "jobs.json")
+        if (!f.isFile) return emptyList()
+        val a = JSONObject(f.readText()).getJSONArray("jobs")
+        return (0 until a.length()).map { i ->
+            val j = a.getJSONObject(i)
+            val (system, tokens) = when (j.optString("kind")) {
+                "notes" -> Meetings.NOTES to { t: Boolean -> if (t) 2500 else 900 }
+                "catchup" -> Meetings.CATCH_UP to { t: Boolean -> if (t) 800 else 160 }
+                "search" -> Search.SYSTEM to { t: Boolean -> if (t) 1500 else 500 }
+                else -> Meetings.ASK to { t: Boolean -> if (t) 1200 else 400 }
+            }
+            val w = j.getJSONArray("wants")
+            Job(MINE + j.getString("name"), system, j.getString("user"), tokens, (0 until w.length()).map { k ->
+                val x = w.getJSONObject(k)
+                val words = x.getJSONArray("any")
+                val any = (0 until words.length()).flatMap { n ->
+                    val word = words.getString(n).lowercase(Locale.US)
+                    if (word == "@says_not") SAYS_NOT else listOf(word)
+                }
+                Want(x.getString("what"), any, x.optBoolean("not", false))
+            })
+        }
+    }
+
+    private const val MINE = "mine: "
+
+    fun hasFileJobs(c: Context): Boolean {
+        val dir = c.getExternalFilesDir("llm-test") ?: return false
+        return File(dir, "jobs.json").isFile
+    }
+
     // ------------------------------------------------ running it
 
     // The chat models to check: those downloaded and the test files; only: names (parts of a model's id, name or
@@ -148,15 +184,16 @@ object LlmCheck {
             }
     }
 
-    // where: "set" (as on the AI models page), "cpu", "gpu" or "both". False if a check is running already.
-    fun start(c: Context, where: String = "set", only: List<String> = emptyList()): Boolean {
+    // where: "set" (as on the AI models page), "cpu", "gpu" or "both"; set: "meeting" (the made-up one), "mine"
+    // (jobs.json) or "all". False if a check is running already.
+    fun start(c: Context, where: String = "set", only: List<String> = emptyList(), set: String = "all"): Boolean {
         if (!going.compareAndSet(false, true)) return false
         cancel = false
         status = "starting"
         val app = c.applicationContext
         Thread({
             try {
-                run(app, where, only)
+                run(app, where, only, set)
             } catch (e: Throwable) {
                 Log.w(ScouterService.TAG, "llm check: failed", e)
             } finally {
@@ -174,7 +211,7 @@ object LlmCheck {
         current?.let { Llm.stop(it) }
     }
 
-    private fun run(c: Context, where: String, only: List<String>) {
+    private fun run(c: Context, where: String, only: List<String>, set: String) {
         val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())
         val gpu = Llm.gpu(c)
         val report = JSONObject().put("when", stamp).put("app", BuildConfig.VERSION_NAME).put("phone", Build.MODEL)
@@ -197,8 +234,14 @@ object LlmCheck {
             "both" -> listOf(false, true)
             else -> listOf(null)
         }
-        val jobs = jobs()
+        val jobs = when (set) {
+            "mine" -> fileJobs(c)
+            "meeting" -> jobs()
+            else -> jobs() + fileJobs(c)
+        }
+        if (jobs.isEmpty()) text.append("No jobs: llm-test/jobs.json is missing.\n")
         for (m in models) for (b in backends) {
+            if (jobs.isEmpty()) break
             if (cancel) break
             if (b == true && gpu.isEmpty()) {
                 text.append("${m.name}: no GPU in this build or phone\n")
@@ -227,6 +270,8 @@ object LlmCheck {
         val heat0 = thermal(c)
         var points = 0
         var max = 0
+        var minePoints = 0
+        var mineMax = 0
         var pp = 0L
         var ppUs = 0L
         var tg = 0L
@@ -256,6 +301,10 @@ object LlmCheck {
             val missed = j.wants.filter { w -> w.any.any { low.contains(it) } == w.not }.map { it.what }
             points += j.wants.size - missed.size
             max += j.wants.size
+            if (j.name.startsWith(MINE)) {
+                minePoints += j.wants.size - missed.size
+                mineMax += j.wants.size
+            }
             missedAll += missed.map { "${j.name}: $it" }
             tasks.put(JSONObject().put("job", j.name).put("ms", ms).put("wrote", wrote).put("limit", limit)
                 .put("points", j.wants.size - missed.size)
@@ -269,13 +318,14 @@ object LlmCheck {
         val pct = if (max > 0) points * 100 / max else 0
         val r = JSONObject().put("model", m.name).put("id", m.id).put("file", m.part.name).put("bytes", m.part.size)
             .put("where", place).put("asked", asked?.let { if (it) "GPU" else "CPU" } ?: "as set")
-            .put("points", points).put("of", max).put("load_ms", load).put("rss_mb_before", rss0).put("rss_mb_peak", rss1)
+            .put("points", points).put("of", max).put("mine_points", minePoints).put("mine_of", mineMax).put("load_ms", load).put("rss_mb_before", rss0).put("rss_mb_peak", rss1)
             .put("read_tokens_s", readRate).put("write_tokens_s", writeRate).put("ms", total)
             .put("thermal_before", heat0).put("thermal_after", thermal(c)).put("tasks", tasks)
         val gpuFailed = (asked == true || gpuAtStart) && !onGpu
         r.put("gpu_failed", gpuFailed).put("out_of_room", outOfRoom)
         val line = StringBuilder("${m.name} ($place${if (gpuFailed) ", the GPU failed" else ""}): $points/$max " +
-            "($pct%), load ${"%.1f".format(Locale.US, load / 1000.0)} s, +${rss1 - rss0} MB, reads $readRate tokens/s, " +
+            "($pct%)" + (if (mineMax in 1 until max) ", made-up ${points - minePoints}/${max - mineMax}, yours $minePoints/$mineMax" else "") +
+            ", load ${"%.1f".format(Locale.US, load / 1000.0)} s, +${rss1 - rss0} MB, reads $readRate tokens/s, " +
             "writes $writeRate/s, ${total / 1000} s in all\n")
         if (outOfRoom > 0) line.append("  $outOfRoom answer(s) used all their room and showed nothing\n")
         if (missedAll.isNotEmpty()) line.append("  missed: ").append(missedAll.joinToString("; ")).append('\n')
@@ -310,11 +360,16 @@ object LlmCheck {
         val wheres = setOf("set", "cpu", "gpu", "both")
         return when (args.firstOrNull() ?: "status") {
             "start" -> {
-                val first = args.getOrNull(1) ?: ""
+                val sets = setOf("meeting", "mine", "all")
+                var rest = args.drop(1)
+                val head = rest.firstOrNull() ?: ""
+                val set = if (head in sets) head else "all"
+                if (head in sets) rest = rest.drop(1)
+                val first = rest.firstOrNull() ?: ""
                 val where = if (first in wheres) first else "set"
-                val only = args.drop(if (first in wheres) 2 else 1)
+                val only = if (first in wheres) rest.drop(1) else rest
                 val list = targets(c, only).joinToString { it.name }.ifEmpty { "none" }
-                if (start(c, where, only)) "llm check started ($where): $list" else "llm check: running already: $status"
+                if (start(c, where, only, set)) "llm check started ($set, $where): $list" else "llm check: running already: $status"
             }
             "stop" -> {
                 stop()
