@@ -22,7 +22,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 //   ... llm status | llm stop | llm report
 // mine: jobs of the owner's own (llm-test/jobs.json, made from their real transcripts and kept on the phone only):
 // {"jobs": [{"name", "kind": ask|search|catchup|notes, "user": the text Vox would send, "system": another prompt to
-// try in place of the kind's (optional), "wants": [{"what", "any": [words, or "@says_not"], "not": false}]}]}
+// try in place of the kind's (optional), "wants": [{"what", "any": [words, or "@says_not"], "not": false}]}],
+// "formats": {"part of a test file's name": "the whole prompt with {system} and {user}"} (optional: a format
+// llama.cpp does not know, or thinking turned off)}
 // The report: Android/data/<app>/files/llm-check.json (each answer in full) and llm-check.txt, and the log.
 object LlmCheck {
     private val going = AtomicBoolean(false)
@@ -160,6 +162,16 @@ object LlmCheck {
 
     private const val MINE = "mine: "
 
+    // The prompt format jobs.json gives a model (the first key in its file's name), or null: its own.
+    private fun formatFor(c: Context, m: LlmModels.Model): String? {
+        val dir = c.getExternalFilesDir("llm-test") ?: return null
+        val f = File(dir, "jobs.json")
+        if (!f.isFile) return null
+        val o = runCatching { JSONObject(f.readText()).optJSONObject("formats") }.getOrNull() ?: return null
+        val key = o.keys().asSequence().firstOrNull { m.part.name.contains(it, true) || m.name.contains(it, true) } ?: return null
+        return o.optString(key).ifBlank { null }
+    }
+
     fun hasFileJobs(c: Context): Boolean {
         val dir = c.getExternalFilesDir("llm-test") ?: return false
         return File(dir, "jobs.json").isFile
@@ -283,12 +295,13 @@ object LlmCheck {
         val missedAll = ArrayList<String>()
         val gpuAtStart = Llm.onGpu(c, m)
         var outOfRoom = 0
+        val format = if (m.path != null) formatFor(c, m) else null
         for ((i, j) in jobs.withIndex()) {
             if (cancel) break
             status = "${m.name}: ${j.name} (${i + 1} of ${jobs.size})"
             val t = System.currentTimeMillis()
             val limit = j.tokens(m.thinks)
-            val answer = Llm.chat(c, m, j.system, j.user, maxTokens = limit)
+            val answer = Llm.chat(c, m, j.system, j.user, maxTokens = limit, format = format)
             val ms = System.currentTimeMillis() - t
             if (i == 0) load = Llm.loadMs[m.id] ?: -1L
             rss1 = maxOf(rss1, rssMb())
