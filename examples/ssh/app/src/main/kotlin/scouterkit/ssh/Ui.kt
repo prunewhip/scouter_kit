@@ -65,10 +65,10 @@ fun rounded(color: Int, radius: Float, stroke: Int = 0, strokeColor: Int = 0): G
 fun accentGradient(radius: Float): GradientDrawable =
     GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(0xFF2D95FF.toInt(), Ui.ACCENT)).apply { cornerRadius = radius }
 
-// Glass, as Apple's floating bars: a dark, nearly opaque fill, lit at the top edge (a soft sheen), with a fine light
+// Glass, as Apple's floating bars: a dark, opaque fill, lit at the top edge (a soft sheen), with a fine light
 // rim; the capsule's radius given.
 fun Context.glass(radius: Float): Drawable {
-    val fill = rounded(0xF01C1C1E.toInt(), radius, 1, 0x26FFFFFF)
+    val fill = rounded(0xFF1C1C1E.toInt(), radius, 1, 0x26FFFFFF) // solid: without a blur, words under it showed through
     val sheen = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(0x1AFFFFFF, 0x00FFFFFF, 0x00FFFFFF)).apply {
         cornerRadius = radius
     }

@@ -235,23 +235,30 @@ object LlmCheck {
         val t0 = System.currentTimeMillis()
         val tasks = JSONArray()
         val missedAll = ArrayList<String>()
+        val gpuAtStart = Llm.onGpu(c, m)
+        var outOfRoom = 0
         for ((i, j) in jobs.withIndex()) {
             if (cancel) break
             status = "${m.name}: ${j.name} (${i + 1} of ${jobs.size})"
             val t = System.currentTimeMillis()
-            val answer = Llm.chat(c, m, j.system, j.user, maxTokens = j.tokens(m.thinks))
+            val limit = j.tokens(m.thinks)
+            val answer = Llm.chat(c, m, j.system, j.user, maxTokens = limit)
             val ms = System.currentTimeMillis() - t
             if (i == 0) load = Llm.loadMs[m.id] ?: -1L
             rss1 = maxOf(rss1, rssMb())
-            Llm.lastTimings[m.id]?.takeIf { it.size >= 4 }?.let { tm ->
+            val tm = Llm.lastTimings[m.id]?.takeIf { it.size >= 4 }
+            if (tm != null) {
                 pp += tm[0]; ppUs += tm[1]; tg += tm[2]; tgUs += tm[3]
             }
+            val wrote = tm?.get(2) ?: 0L
+            if (answer.isNullOrBlank() && wrote >= limit - 1) outOfRoom++ // still thinking (or rambling) at its limit
             val low = (answer ?: "").lowercase(Locale.US).replace('’', '\'')
             val missed = j.wants.filter { w -> w.any.any { low.contains(it) } == w.not }.map { it.what }
             points += j.wants.size - missed.size
             max += j.wants.size
             missedAll += missed.map { "${j.name}: $it" }
-            tasks.put(JSONObject().put("job", j.name).put("ms", ms).put("points", j.wants.size - missed.size)
+            tasks.put(JSONObject().put("job", j.name).put("ms", ms).put("wrote", wrote).put("limit", limit)
+                .put("points", j.wants.size - missed.size)
                 .put("of", j.wants.size).put("missed", JSONArray(missed)).put("answer", answer ?: JSONObject.NULL))
         }
         val total = System.currentTimeMillis() - t0
@@ -265,9 +272,12 @@ object LlmCheck {
             .put("points", points).put("of", max).put("load_ms", load).put("rss_mb_before", rss0).put("rss_mb_peak", rss1)
             .put("read_tokens_s", readRate).put("write_tokens_s", writeRate).put("ms", total)
             .put("thermal_before", heat0).put("thermal_after", thermal(c)).put("tasks", tasks)
-        val line = StringBuilder("${m.name} ($place${if (asked == true && !onGpu) ", the GPU failed" else ""}): $points/$max " +
+        val gpuFailed = (asked == true || gpuAtStart) && !onGpu
+        r.put("gpu_failed", gpuFailed).put("out_of_room", outOfRoom)
+        val line = StringBuilder("${m.name} ($place${if (gpuFailed) ", the GPU failed" else ""}): $points/$max " +
             "($pct%), load ${"%.1f".format(Locale.US, load / 1000.0)} s, +${rss1 - rss0} MB, reads $readRate tokens/s, " +
             "writes $writeRate/s, ${total / 1000} s in all\n")
+        if (outOfRoom > 0) line.append("  $outOfRoom answer(s) used all their room and showed nothing\n")
         if (missedAll.isNotEmpty()) line.append("  missed: ").append(missedAll.joinToString("; ")).append('\n')
         return r to line.toString()
     }

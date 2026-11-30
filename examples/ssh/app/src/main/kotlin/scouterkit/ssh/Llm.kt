@@ -57,7 +57,8 @@ object LlmModels {
     val QUICK = Model("lfm-1.2b", "LFM2.5 1.2B", "quick answers, titles, action items", "quick", 8192, false,
         VoiceModel.Part("LFM2.5-1.2B-Instruct-QAD-Q4_0.gguf", hf(Q, QREV, "LFM2.5-1.2B-Instruct-QAD-Q4_0.gguf"), 695755488,
             "bb741ebb106d543e9de114b843a3d3d73d51c74b5801e69da2abde821a0cb3e1"))
-    val MID = Model("lfm-2.6b", "LFM2.5 2.6B", "better summaries, still light", "deep", 16384, false,
+    // A reasoning model: it always thinks before it answers (Liquid's model card), so it gets a thinker's room.
+    val MID = Model("lfm-2.6b", "LFM2.5 2.6B", "better summaries, still light; thinks first", "deep", 16384, true,
         VoiceModel.Part("LFM2.5-2.6B-QAD-Q4_0.gguf", hf(M, MREV, "LFM2.5-2.6B-QAD-Q4_0.gguf"), 1593894944,
             "a247afd6414918eac8e520a9e6137dc271235461ecbe1180462221d5b8d40b03"))
     val BIG = Model("lfm-8b-a1b", "LFM2.5 8B-A1B", "the best: thinks first (8B, 1.5B active)", "deep", 16384, true,
@@ -164,7 +165,11 @@ object Llm {
     fun onGpu(c: Context, m: LlmModels.Model) = m.role != "embed" && (forceGpu ?: Settings(c).llmGpu) && !gpuFailed(c, m) &&
         gpu(c).isNotEmpty()
 
-    private fun gpuPrefs(c: Context) = c.getSharedPreferences("llm_gpu", Context.MODE_PRIVATE)
+    // Failures recorded before 1.31 may have been the 2.6B thinking past its room, not the GPU: each model tries
+    // the GPU once more.
+    private fun gpuPrefs(c: Context) = c.getSharedPreferences("llm_gpu", Context.MODE_PRIVATE).also { p ->
+        if (!p.getBoolean("_thinking_fix", false)) p.edit().clear().putBoolean("_thinking_fix", true).apply()
+    }
     fun gpuFailed(c: Context, m: LlmModels.Model) = gpuPrefs(c).getBoolean(m.id, false)
 
     // Using the GPU again for every model (the AI models page's switch turned on).
@@ -303,15 +308,22 @@ object Llm {
             if (t[4] != 0L) ", error ${t[4]} (code ${t[5]})" else "")
         if (t[4] == 0L && m.path == null) runCatching { learn(c, m, t) }
         if (t[4] == 1L) return null to false // the prompt did not fit
-        // Broken: an error, nothing written, or the same few characters over and over (bad numbers on a GPU).
+        // Broken: an error, nothing written, or the same few characters over and over (bad numbers on a GPU). Still
+        // thinking when its room ran out is not the processor's fault (nothing to show, nothing broken).
         val junk = shown.length >= 40 && shown.toSet().size <= 3
-        shown to (t[4] != 0L || (t[2] > 0 && shown.isEmpty()) || text.isEmpty() || junk)
+        val thinking = shown.isEmpty() && text.contains("<think>") && !text.contains("</think>")
+        if (thinking) Log.w(ScouterService.TAG, "llm: ${m.name} was still thinking after ${t[2]} tokens: no answer")
+        shown to (t[4] != 0L || (t[2] > 0 && shown.isEmpty() && !thinking) || text.isEmpty() || junk)
     }
 
     // What to show of an answer: the part after the model's thinking (<think> ... </think>), "" while it thinks.
+    // A model whose chat format opens the thinking itself writes only its end (... </think> answer).
     fun visible(s: String): String {
         val open = s.indexOf("<think>")
-        if (open < 0) return s
+        if (open < 0) {
+            val end = s.indexOf("</think>")
+            return if (end < 0) s else s.substring(end + 8).trimStart()
+        }
         val close = s.indexOf("</think>", open)
         return if (close < 0) s.substring(0, open) else s.substring(0, open) + s.substring(close + 8).trimStart()
     }

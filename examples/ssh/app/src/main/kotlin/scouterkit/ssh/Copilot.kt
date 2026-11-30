@@ -453,7 +453,8 @@ HOW TO ANSWER
                 val m = listOf(LlmModels.QUICK, LlmModels.MID).firstOrNull { LlmModels.usable() && LlmModels.ready(c, it) }
                 if (m != null) {
                     answer = Llm.chat(c, m, system(c), "The conversation's last lines:\n${lines(recent)}\n\n" +
-                        (if (question.isBlank()) "Give the cue for what was just said." else "Answer this now: $question"), 120, 0.3f)
+                        (if (question.isBlank()) "Give the cue for what was just said." else "Answer this now: $question"),
+                        if (m.thinks) 900 else 120, 0.3f)
                     if (answer != null) turn.by = m.name
                 }
                 if (answer == null) problem = problem ?: "no language model on the phone (Listen, More, AI models)"
