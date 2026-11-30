@@ -29,7 +29,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 // files in Android/data/<app>/files/podcasts beside the script they were made from, and can be saved to Music.
 // Claude writes one from a topic on the server Claude runs on (Car mode's), in ~/vox/podcasts there, where the
 // script is kept; a script left in ~/vox/podcasts/inbox there (by Claude in the terminal, or anything else) comes
-// into the list when the Podcasts tab opens.
+// into the list when the Podcasts screen opens.
 object Podcasts {
     // --------------------------------------------------------------- voices
 
@@ -741,7 +741,7 @@ object Podcasts {
     }
 }
 
-// The episode playing: one at a time, kept while screens come and go (the Podcasts tab, its own screen, the phone
+// The episode playing: one at a time, kept while screens come and go (the Podcasts screen, the phone
 // locked), each episode going on where it was left. It pauses while a call, Car mode or another app takes the sound,
 // and comes back after. One still being made plays as it is made (Growing), and moves to its finished file, at the
 // same place, once that is ready.

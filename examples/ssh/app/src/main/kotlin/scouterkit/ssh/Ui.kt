@@ -394,6 +394,29 @@ fun Context.choiceRow(title: String, value: String, onClick: (TextView) -> Unit)
     return row
 }
 
+// A row that opens a screen, as Apple's Settings lists them: the icon in a coloured rounded square, the title, a
+// line under it, a chevron.
+fun Context.linkRow(title: String, sub: String, icon: String, onClick: () -> Unit): View {
+    val row = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(0, dp(8), 0, dp(8))
+        background = ripple(rounded(Ui.SURFACE, dp(12).toFloat()), dp(12).toFloat())
+        setOnClickListener { onClick() }
+    }
+    row.addView(FrameLayout(this).apply {
+        background = rounded(Ui.badge(icon), dp(8).toFloat())
+        addView(IconView(context, icon, 18, Color.WHITE), FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+    }, LinearLayout.LayoutParams(dp(30), dp(30)).apply { rightMargin = dp(12) })
+    val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+    texts.addView(text(title, 17f, Ui.TEXT, Ui.BOLD))
+    texts.addView(text(sub, 13f, Ui.MUTED).apply { tag = "sub" }) // the line under: findViewWithTag("sub")
+    row.addView(texts, lp(0, weight = 1f))
+    row.addView(text("›", 22f, Ui.FAINT).apply { setPadding(dp(8), 0, dp(2), 0) })
+    return row
+}
+
 // A labelled text field on a raised surface.
 fun Context.field(label: String, value: String, hint: String = "", numeric: Boolean = false, secret: Boolean = false,
                   lines: Int = 1): EditText {

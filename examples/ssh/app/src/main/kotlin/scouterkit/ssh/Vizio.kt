@@ -104,7 +104,7 @@ object Vizio {
     private val MAC = Regex("[0-9A-Fa-f]{2}([:-][0-9A-Fa-f]{2}){5}")
 
     private fun power(settings: Settings, k: Pair<Int, Int>, done: ((String) -> Unit)?) {
-        if (!paired(settings)) return done?.invoke("Pair the TV first (the TV tab)") ?: Unit
+        if (!paired(settings)) return done?.invoke("Pair the TV first (Settings, TV)") ?: Unit
         Thread({ val why = wake(settings, k); done?.invoke(why) }, "vizio-power").start()
     }
 
@@ -118,7 +118,7 @@ object Vizio {
         val token = settings.tvToken
         if (press(host, token, k, 2500)) { learn(settings, host, token); return "" }
         val macs = settings.tvMac.split(',').filter { MAC.matches(it.trim()) }
-        if (macs.isEmpty()) return "The TV is asleep and Vox can't wake it yet: turn it on once, then open the TV tab"
+        if (macs.isEmpty()) return "The TV is asleep and Vox can't wake it yet: turn it on once, then open Settings, TV"
         val on = KEYS.getValue("POWER_ON")
         val end = System.currentTimeMillis() + WAKE_MS
         while (System.currentTimeMillis() < end) {
@@ -180,7 +180,7 @@ object Vizio {
 
     // Keys (codeset, code) in one KEYLIST, in order; a TV that moved is looked for once.
     private fun keys(settings: Settings, codes: List<Pair<Int, Int>>, done: ((String) -> Unit)?) {
-        if (!paired(settings)) return done?.invoke("Pair the TV first (the TV tab)") ?: Unit
+        if (!paired(settings)) return done?.invoke("Pair the TV first (Settings, TV)") ?: Unit
         val list = JSONArray()
         for ((set, code) in codes) list.put(JSONObject().put("CODESET", set).put("CODE", code).put("ACTION", "KEYPRESS"))
         send(settings, "/key_command/", JSONObject().put("KEYLIST", list), done)
@@ -209,7 +209,7 @@ object Vizio {
 
     // A PUT to the paired TV; done: "" when it went through, else why. A TV that moved is looked for once.
     private fun send(settings: Settings, path: String, body: JSONObject, done: ((String) -> Unit)?) {
-        if (!paired(settings)) return done?.invoke("Pair the TV first (the TV tab)") ?: Unit
+        if (!paired(settings)) return done?.invoke("Pair the TV first (Settings, TV)") ?: Unit
         val host = settings.tvHost
         val token = settings.tvToken
         pool.execute {

@@ -225,6 +225,32 @@ object Think {
         }
     }
 
+    private const val GENERAL = "You are Vox, an assistant running on the user's phone, without the internet. Answer " +
+        "plainly and briefly. If you are not sure of a fact, say so; never make one up."
+
+    // A question to the model on its own (Ask's General: no transcript), with the chat so far. deep: the deepest
+    // model. Null when no model is downloaded.
+    fun general(c: Context, question: String, history: List<Pair<String, String>>, deep: Boolean, onStep: (Step) -> Unit,
+                onText: (String) -> Unit): Result? {
+        val m = (if (deep) LlmModels.deep(c) else null) ?: LlmModels.QUICK.takeIf { LlmModels.ready(c, it) } ?: LlmModels.deep(c)
+            ?: return null
+        cancelled = false
+        val t0 = System.currentTimeMillis()
+        return Llm.hold {
+            val past = history.takeLast(4).joinToString("\n") { (q, a) -> "Q: $q\nA: ${a.take(800)}" }
+            val now = SimpleDateFormat("EEEE, MMMM d, yyyy h:mm a", Locale.US).format(Date())
+            val user = (if (past.isNotEmpty()) "Earlier in this chat:\n$past\n\n" else "") + "Now: $now\n\n$question"
+            val answerTokens = if (m.thinks) 1500 else 600
+            onStep(Step("Writing the answer", 0.1f, Llm.estimateMs(c, m, tokens(user.length) + 100, answerTokens / 2), 1, 1))
+            working = m
+            var answer = Llm.chat(c, m, GENERAL, user, maxTokens = answerTokens, onText = onText)
+                ?: "The model could not answer (the question was too long)."
+            working = null
+            if (answer.isBlank()) answer = if (cancelled) "Stopped." else "The model returned nothing. Ask again."
+            Result(answer, "", emptyList(), 0, 0, m.name, System.currentTimeMillis() - t0, "", cancelled)
+        }
+    }
+
     // A check of an earlier answer, against its evidence: (feedback, answer).
     fun check(c: Context, question: String, answer: String, evidence: String, deep: Boolean, onText: (String) -> Unit): Pair<String, String>? {
         val m = (if (deep) LlmModels.deep(c) else null) ?: LlmModels.QUICK.takeIf { LlmModels.ready(c, it) } ?: LlmModels.deep(c) ?: return null

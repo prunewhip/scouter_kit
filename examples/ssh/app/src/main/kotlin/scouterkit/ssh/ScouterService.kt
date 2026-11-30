@@ -1010,7 +1010,7 @@ class ScouterService : Service() {
         if (t.started || t.thread?.isAlive == true || t.unknownHost != null) return
         if (t.status.startsWith("error") && SystemClock.elapsedRealtime() < t.retryAt) return
         t.key = serverKey(s)
-        if (s.host.isEmpty() || s.user.isEmpty()) return failed(t, "no address (Terminal tab)")
+        if (s.host.isEmpty() || s.user.isEmpty()) return failed(t, "no address (Glasses tab, Terminal)")
         t.status = "starting"
         val record = (vault.text(vaultKey(t.id)) ?: vault.text(Vault.MOSH))?.split(" ")
         val previous = if (record?.getOrNull(4) == "${s.host}:${s.port}") record.getOrNull(3)?.toIntOrNull() ?: 0 else 0
@@ -1130,7 +1130,7 @@ class ScouterService : Service() {
                 else if (remoteWhy.isEmpty()) listOf("${name.uppercase()} SCREEN", "", "Starting…", "", hint)
                 else listOf("${name.uppercase()} SCREEN", "", remoteWhy, "Trying again by itself", "", hint)
             }
-            server == null -> listOf("NO TERMINAL", "", "Add a server in Vox: Terminal tab", "", hint)
+            server == null -> listOf("NO TERMINAL", "", "Add a server in Vox: Terminal", "", hint)
             server.id in closed -> listOf(server.name.uppercase(), "", "Closed", "Choose it again to connect", "", hint)
             t == null || t.status == "off" || t.status == "starting" || t.status == "connecting" ->
                 listOf(server.name.uppercase(), "", "Connecting…", "", hint)
@@ -2654,7 +2654,7 @@ class ScouterService : Service() {
             rows += ("▌▌ SMART HOME ▐░▒▓ " + homeSaid) to 1
             rows += "" to 0
             if (homeDevices.isEmpty()) {
-                for (l in Panels.wrap("Nothing to work yet. Pair the Vizio (the TV tab), find a Roku or add Home Assistant " +
+                for (l in Panels.wrap("Nothing to work yet. Pair the Vizio (Settings, TV), find a Roku or add Home Assistant " +
                     "(Vox, Settings, Smart home).", width)) rows += l to 0
             }
             for ((i, d) in homeDevices.withIndex()) {
@@ -3889,7 +3889,7 @@ class ScouterService : Service() {
                     val row = if (g[3] > 0) (ptrY / g[3]).toInt() else 0
                     val col = if (g[2] > 0) (ptrX / g[2]).toInt() else 0
                     if (!Native.mouse(button, row, col))
-                        Session.tabs = "the terminal's program takes no mouse (in tmux: Mouse in tmux, Terminal tab)"
+                        Session.tabs = "the terminal's program takes no mouse (in tmux: Mouse in tmux, on Vox's Terminal)"
                     else Session.tabs = ""
                 }
                 showPointer()

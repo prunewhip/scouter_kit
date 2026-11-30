@@ -29,7 +29,7 @@ object Weather {
         val city = settings.weatherCity.trim()
         if (city.isEmpty()) {
             now = null
-            problem = "Set a city (Terminal tab, Look-up screen)"
+            problem = "Set a city (Terminal, Look-up screen)"
             return
         }
         if (fetching || (!force && SystemClock.elapsedRealtime() - fetchedAt < 30 * 60_000L && now != null)) return

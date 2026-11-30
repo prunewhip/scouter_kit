@@ -20,10 +20,10 @@ import android.widget.Toast
 import java.io.File
 import java.util.Locale
 
-// Podcasts as a page: the app's Podcasts tab, and its own screen (texts shared from other apps). Two views: the list
-// (what plays, Claude writing one, the episode being made, three ways to start one, the episodes with Play on each)
-// and one text (its episode, Make, its words, how it sounds). The player (PodcastPlayer) goes on while the page is
-// away, each episode where it was left. close: a Done button in the header (its own screen).
+// Podcasts as a page, on its own screen (PodcastActivity: Settings, Podcasts, and texts shared from other apps).
+// Two views: the list (what plays, Claude writing one, the episode being made, three ways to start one, the episodes
+// with Play on each) and one text (its episode, Make, its words, how it sounds). The player (PodcastPlayer) goes on
+// while the page is away, each episode where it was left. close: a Done button in the header (its own screen).
 class PodcastPage(private val a: Activity, private val body: LinearLayout, private val close: (() -> Unit)? = null) {
     companion object {
         const val PICK = 41

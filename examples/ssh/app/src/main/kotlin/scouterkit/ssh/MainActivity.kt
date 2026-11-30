@@ -20,8 +20,9 @@ private const val MIC_REQUEST = 8 // Car mode's phone microphone
 private const val READY_REQUEST = 10 // a startup item's permission (Ready.kt)
 
 // Vox's main screen, in tabs with icons: Glasses (what they show, live; the sources as a grid that Alt+arrows
-// walk; the display, always visible, voice and the pointer; brightness), Screen (the picture the glasses get and
-// how it looks), Terminal (the terminal, its tabs, the touchpad, the servers), Voice; Settings opens the rest.
+// walk; the display, always visible, voice and the pointer; brightness; and its second segment, the Terminal: the
+// terminal, its tabs, the touchpad, the servers), Screen (the picture the glasses get and how it looks), Voice, Ask
+// (questions for the model on the phone); Settings opens the rest (TV and Podcasts first).
 // Rarely used settings fold away in sections. The session runs until the power button stops it.
 class MainActivity : Activity() {
     private lateinit var terminal: TerminalView
@@ -177,20 +178,27 @@ class MainActivity : Activity() {
         val root = FrameLayout(this).apply { setBackgroundColor(Ui.BG) }
         content = FrameLayout(this)
         root.addView(content, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        root.addView(tabBar(), FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+        val bar = tabBar()
+        root.addView(bar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
             Gravity.BOTTOM).apply {
             leftMargin = dp(10)
             rightMargin = dp(10)
             bottomMargin = dp(8)
         })
         setContentView(root)
+        // While the keyboard is up the tab bar steps aside, and Ask's input bar sits on the keyboard.
+        root.setOnApplyWindowInsetsListener { v, insets ->
+            val ime = insets.isVisible(android.view.WindowInsets.Type.ime())
+            bar.visibility = if (ime) View.GONE else View.VISIBLE
+            ask?.room(if (ime) 0 else dp(TAB_ROOM_DP))
+            v.onApplyWindowInsets(insets)
+        }
         pages += homePage(settings)
         pages += screenPage(settings)
         screenBuiltFor = Looks.key
         pages += terminalPage(settings)
         pages += voicePage(settings)
-        pages += tvPage()
-        pages += podcastPage()
+        pages += askPage()
         for (p in pages) content.addView(p, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         for (p in pages) p.foldLongText() // the long explanations: their first lines, "more" for the rest
         selectTab(getPreferences(MODE_PRIVATE).getInt("tab", 0), animate = false)
@@ -212,7 +220,7 @@ class MainActivity : Activity() {
     }
 
     // The tabs: a floating glass capsule, each an icon over its name, the chosen one on a soft light capsule (as
-    // Apple's tab bars); Settings opens its own screen.
+    // Apple's tab bars); Glasses holds the Terminal too (a segment at the top of both); Settings opens its own screen.
     private fun tabBar(): View {
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -220,15 +228,18 @@ class MainActivity : Activity() {
             setPadding(dp(5), dp(5), dp(5), dp(5))
             elevation = dp(12).toFloat()
         }
-        val items = listOf("glasses" to "Glasses", "screen" to "Screen", "terminal" to "Terminal", "mic" to "Voice",
-            "tv" to "TV", "headphones" to "Podcasts", "gear" to "Settings")
+        val items = listOf("glasses" to "Glasses", "screen" to "Screen", "mic" to "Voice", "chat" to "Ask", "gear" to "Settings")
         for ((i, item) in items.withIndex()) {
             val (icon, name) = item
             // pill: the whole tab (its light capsule while chosen); inside, the icon over the name.
             val pill = FrameLayout(this).apply {
                 setOnClickListener {
                     it.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
-                    if (i == items.size - 1) startActivity(Intent(this@MainActivity, SettingsActivity::class.java)) else selectTab(i)
+                    when (i) {
+                        items.size - 1 -> startActivity(Intent(this@MainActivity, SettingsActivity::class.java))
+                        0 -> selectTab(glassesPage)
+                        else -> selectTab(listOf(0, 1, 3, ASK_TAB)[i])
+                    }
                 }
             }
             val cell = LinearLayout(this).apply {
@@ -254,18 +265,19 @@ class MainActivity : Activity() {
     private fun selectTab(i: Int, animate: Boolean = true) {
         val was = tab
         tab = i.coerceIn(0, pages.size - 1)
+        if (tab == 0 || tab == TERMINAL_TAB) glassesPage = tab
         for ((k, p) in pages.withIndex()) p.visibility = if (k == tab) View.VISIBLE else View.GONE
-        // The page comes in from the side its tab is on.
+        // The page comes in from the side its tab is on (the Terminal: right of the glasses).
         if (animate && was != tab) pages[tab].apply {
             alpha = 0f
             translationY = 0f
-            translationX = dp(26).toFloat() * (if (tab > was) 1 else -1)
+            translationX = dp(26).toFloat() * (if (tabPlace(tab) > tabPlace(was)) 1 else -1)
             animate().alpha(1f).translationX(0f).setDuration(200).setInterpolator(android.view.animation.DecelerateInterpolator(1.6f)).start()
         }
         for ((k, item) in tabItems.withIndex()) {
             val (pill, glyph, label) = item
-            val on = k == tab
-            if (on && animate && was != tab) pill.apply { // the chosen tab's capsule settles in, a little springy
+            val on = k == itemOf(tab)
+            if (on && animate && itemOf(was) != k) pill.apply { // the chosen tab's capsule settles in, a little springy
                 scaleX = 0.86f
                 scaleY = 0.86f
                 animate().scaleX(1f).scaleY(1f).setDuration(260).setInterpolator(android.view.animation.OvershootInterpolator(1.6f)).start()
@@ -277,8 +289,35 @@ class MainActivity : Activity() {
         getPreferences(MODE_PRIVATE).edit().putInt("tab", tab).apply()
         wantPreview()
         if (tab == 1) previewView.refresh()
-        if (tab == TV_TAB) tv?.refresh()
-        podcasts?.visible(resumed && tab == PODCAST_TAB)
+        if (tab == ASK_TAB) ask?.refresh()
+    }
+
+    // A page's tab in the bar (the Terminal is in the Glasses tab), and its place from left to right.
+    private fun itemOf(page: Int) = when (page) {
+        0, TERMINAL_TAB -> 0
+        1 -> 1
+        3 -> 2
+        else -> 3
+    }
+
+    private fun tabPlace(page: Int) = itemOf(page) * 2 + if (page == TERMINAL_TAB) 1 else 0
+
+    // The Glasses tab's two segments, at the top of both pages: the glasses and the Terminal. A tap shows the other
+    // page; the tapped control goes back to its own page's segment for when that page shows again.
+    private fun glassesSwitch(mine: Int): View {
+        val holder = FrameLayout(this)
+        fun build() {
+            holder.removeAllViews()
+            holder.addView(segmented(listOf("glasses" to "Glasses", "terminal" to "Terminal"), if (mine == 0) "glasses" else "terminal") { k ->
+                val to = if (k == "terminal") TERMINAL_TAB else 0
+                if (to != mine) {
+                    selectTab(to)
+                    holder.post { build() }
+                }
+            })
+        }
+        build()
+        return holder
     }
 
     // The screen's picture is made only while a tab shows it (Screen, or Glasses while a screen is on them).
@@ -286,31 +325,23 @@ class MainActivity : Activity() {
         Preview.wanted = resumed && (tab == 1 || (tab == 0 && Session.showing == Settings.SCREEN))
     }
 
-    // ------------------------------------------------ TV (TvPage, as Settings' TV remote)
+    // ------------------------------------------------ Ask (AskPage, as Listen's Ask place)
 
-    private var tv: TvPage? = null
-    private val TV_TAB = 4
+    private var ask: AskPage? = null
+    private val ASK_TAB = 4
+    private val TERMINAL_TAB = 2
+    private var glassesPage = 0 // the Glasses tab's segment last shown: the glasses (0) or the Terminal
 
-    private fun tvPage(): View {
-        val (scroll, page) = scrollPage()
-        tv = TvPage(this, page)
-        return scroll
-    }
-
-    // ------------------------------------------------ Podcasts (PodcastPage, as its own screen for Share)
-
-    private var podcasts: PodcastPage? = null
-    private val PODCAST_TAB = 5
-
-    private fun podcastPage(): View {
-        val (scroll, page) = scrollPage()
-        podcasts = PodcastPage(this, page)
-        return scroll
+    private fun askPage(): View {
+        val p = AskPage(this, titled = true)
+        p.room(dp(TAB_ROOM_DP))
+        ask = p
+        return p.view
     }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (tab == PODCAST_TAB && podcasts?.back() == true) return
+        if (tab == TERMINAL_TAB) return selectTab(0) // the Terminal is inside the Glasses tab
         @Suppress("DEPRECATION")
         super.onBackPressed()
     }
@@ -319,6 +350,7 @@ class MainActivity : Activity() {
 
     private fun homePage(settings: Settings): View {
         val (scroll, page) = scrollPage()
+        page.addView(glassesSwitch(0), lp().apply { bottomMargin = dp(12) })
         // The name, the glasses' link, and the power: start, or stop everything.
         val top = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -409,13 +441,13 @@ class MainActivity : Activity() {
         carApp = RoundAction(this, "car", "Car") { goTo(3) { carState } }
         copilotApp = RoundAction(this, "spark", "Copilot") { startActivity(Intent(this, CopilotActivity::class.java)) }
         talkApp = RoundAction(this, "terminal", "Talk") { ScouterService.send(this, ScouterService.ACTION_VOICE, "mode" to "voicemode") }
-        val apps = listOf(listenApp, RoundAction(this, "chat", "Ask") { listen("ask") },
-            RoundAction(this, "headphones", "Podcasts") { selectTab(PODCAST_TAB) }, carApp,
+        val apps = listOf(listenApp, RoundAction(this, "chat", "Ask") { selectTab(ASK_TAB) },
+            RoundAction(this, "headphones", "Podcasts") { startActivity(Intent(this, PodcastActivity::class.java)) }, carApp,
             RoundAction(this, "bolt", "Learn") { startActivity(Intent(this, LearnActivity::class.java)) },
             RoundAction(this, "captions", "Captions") {
                 if (!ScouterService.running) android.widget.Toast.makeText(this, "Start Vox first", android.widget.Toast.LENGTH_SHORT).show()
                 else ScouterService.send(this, ScouterService.ACTION_PANEL, "do" to "captions")
-            }, talkApp, RoundAction(this, "tv", "TV") { selectTab(TV_TAB) }, copilotApp)
+            }, talkApp, RoundAction(this, "tv", "TV") { startActivity(Intent(this, TvActivity::class.java)) }, copilotApp)
         for (line in apps.chunked(4)) {
             val r = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -673,6 +705,7 @@ class MainActivity : Activity() {
 
     private fun terminalPage(settings: Settings): View {
         val (scroll, page) = scrollPage()
+        page.addView(glassesSwitch(TERMINAL_TAB), lp().apply { bottomMargin = dp(12) })
         page.addView(header("Terminal", "Your servers, its tabs and the pointer"))
         val got = card()
         terminal = TerminalView(this)
@@ -1403,7 +1436,7 @@ class MainActivity : Activity() {
 
     // ------------------------------------------------ servers
 
-    // The Terminal tab's list: each saved server with its state, the one in use marked; a tap edits it.
+    // The Terminal's list: each saved server with its state, the one in use marked; a tap edits it.
     private fun buildServers() {
         val settings = Settings(this)
         serversBox.removeAllViews()
@@ -1502,7 +1535,6 @@ class MainActivity : Activity() {
         super.onResume()
         if (BuildConfig.DEBUG) importTestKey()
         resumed = true
-        if (tab == TV_TAB) tv?.refresh()
         Session.listeners += listener
         Session.foreground = true
         // While Vox is in front: its service may become a microphone service (Car mode's phone microphone).
@@ -1794,7 +1826,7 @@ class MainActivity : Activity() {
 
     // Find anything: every tab's labels (and Settings', from the row under the results).
     private fun find(start: String = "") {
-        val names = listOf("Glasses", "Screen", "Terminal", "Voice", "TV", "Podcasts")
+        val names = listOf("Glasses", "Screen", "Terminal", "Voice", "Ask")
         Finder.open(this, pages.mapIndexed { i, p -> names[i] to p }, start,
             "Look in Settings" to { q -> startActivity(Intent(this, SettingsActivity::class.java).putExtra("find", q)) }) { i, f ->
             selectTab(i)
@@ -2060,7 +2092,6 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         resumed = false
-        podcasts?.visible(false)
         content.removeCallbacks(readyTick)
         content.removeCallbacks(showLater)
         showQueued = false
@@ -2109,9 +2140,14 @@ class MainActivity : Activity() {
         if (intent.getStringExtra("open") == "encrypt") intent.getStringExtra("address")?.let { encrypt(it) }
         // The emulated flavour: --ei pitch 30 tilts both emulated arms' heads.
         if (intent.hasExtra("pitch")) for (arm in 0..1) Native.emulatedProperty(arm, Native.PROP_PITCH, intent.getIntExtra("pitch", 0))
-        // The screens one by one for tools/tour.sh: --ei tab N shows that tab, --es open settings the Settings screen.
+        // The screens one by one for tools/tour.sh: --ei tab N shows that page, --es open settings (tv, podcasts) that
+        // screen.
         if (intent.hasExtra("tab")) selectTab(intent.getIntExtra("tab", 0), animate = false)
-        if (intent.getStringExtra("open") == "settings") startActivity(Intent(this, SettingsActivity::class.java))
+        when (intent.getStringExtra("open")) {
+            "settings" -> startActivity(Intent(this, SettingsActivity::class.java))
+            "tv" -> startActivity(Intent(this, TvActivity::class.java))
+            "podcasts" -> startActivity(Intent(this, PodcastActivity::class.java))
+        }
     }
 
     private fun addFromLink(uri: android.net.Uri) {
@@ -2196,7 +2232,6 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(request: Int, result: Int, data: Intent?) {
         super.onActivityResult(request, result, data)
-        if (podcasts?.result(request, result, data) == true) return
         if (request == CompanionApp.REQUEST) companion = CompanionApp.result(this, if (result == RESULT_OK) data else null)
         if (request == SCREEN_REQUEST) {
             if (result == RESULT_OK && data != null) {

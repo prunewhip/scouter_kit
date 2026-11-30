@@ -7,7 +7,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 
-// The Vizio TV's remote on the phone, as a page (the app's TV tab, and Settings' TV remote): whether the TV answers,
+// The Vizio TV's remote on the phone, as a page (TvActivity: Settings, TV): whether the TV answers,
 // the buttons, Firefox on the TV, then finding and pairing the TV once (the TV shows a PIN). The same remote is on the
 // keyboard with Alt+Y (Vizio.LAYOUT), drawn on the glasses meanwhile. The TV's address and token stay in Vox's private
 // settings. done: a Done button in the header (its own screen) that calls it.

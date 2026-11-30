@@ -26,14 +26,19 @@ open_ --ei tab 0
 shot 00-first-open 6
 open_ --es open start
 shot 01-session-started 10
-names=(glasses screen terminal voice tv podcasts)
-for i in 0 1 2 3 4 5; do
+names=(glasses screen terminal voice ask)
+for i in 0 1 2 3 4; do
   open_ --ei tab "$i"
   shot "1$i-${names[$i]}-a" 2
   scroll
   shot "1$i-${names[$i]}-b" 1
   scroll
   shot "1$i-${names[$i]}-c" 1
+done
+for o in tv podcasts; do # Settings' first two rows
+  open_ --es open "$o"
+  shot "15-$o" 3
+  adb shell input keyevent KEYCODE_BACK
 done
 open_ --es open settings
 shot 20-settings-a 3

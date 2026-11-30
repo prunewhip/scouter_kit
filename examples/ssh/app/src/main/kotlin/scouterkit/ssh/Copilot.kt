@@ -99,7 +99,7 @@ object Copilot {
         init {
             val settings = Settings(c)
             val s = settings.servers().firstOrNull { it.local } ?: settings.active()
-                ?: throw IllegalStateException("no server for Claude (Terminal tab)")
+                ?: throw IllegalStateException("no server for Claude (Glasses tab, Terminal)")
             // its own folder: Claude Code there loads no project notes or memory, so it knows the briefing and nothing else
             val cmd = CarClaude.PATH + "mkdir -p ~/.vox-copilot && cd ~/.vox-copilot; ANTHROPIC_MODEL=$model exec claude -p --effort low " +
                 "--input-format stream-json " +
@@ -427,7 +427,7 @@ HOW TO ANSWER
             if (brain(c) == "claude") {
                 val settings = Settings(c)
                 val server = settings.servers().firstOrNull { it.local } ?: settings.active()
-                if (server == null) problem = "no server for Claude (Terminal tab)"
+                if (server == null) problem = "no server for Claude (Glasses tab, Terminal)"
                 else {
                     val text = (if (fresh.isEmpty()) "" else "Heard since the last time:\n${lines(fresh)}\n\n") +
                         (if (question.isBlank()) "Give the cue for what was just said." else "Answer this now: $question")

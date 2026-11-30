@@ -3,7 +3,7 @@ package scouterkit.ssh
 import android.app.Activity
 import android.os.Bundle
 
-// The TV remote as its own screen (Settings, TV remote): the same page as the app's TV tab (TvPage).
+// The TV remote as its own screen (Settings, TV; Glasses, TV): the page TvPage.
 class TvActivity : Activity() {
     private lateinit var tv: TvPage
 

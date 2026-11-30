@@ -10,9 +10,9 @@ import com.jcraft.jsch.JSch
 import com.jcraft.jsch.KeyPair
 
 // Settings, in sections that fold: the glasses (pairing, the looking-up angle, alignment), the TouchBar, the
-// keyboard and trackpad, the phone's SSH key, shortcuts, Termux, access and troubleshooting. Servers are edited
-// on the Terminal tab; the everyday switches are on the Glasses tab. Switches and sliders apply at once; text
-// fields when the screen is left.
+// keyboard and trackpad, the phone's SSH key, shortcuts, Termux, access and troubleshooting; TV and Podcasts first.
+// Servers are edited on the Terminal (in the Glasses tab); the everyday switches are on the Glasses tab. Switches
+// and sliders apply at once; text fields when the screen is left.
 class SettingsActivity : Activity() {
     private lateinit var settings: Settings
     private val fields = mutableListOf<Pair<EditText, (String) -> Unit>>()
@@ -34,6 +34,16 @@ class SettingsActivity : Activity() {
             setOnClickListener { find("") }
         }, lp().apply { bottomMargin = dp(14) })
         intent?.getStringExtra("find")?.let { q -> page.post { find(q) } }
+
+        // TV and Podcasts first: their screens (they were tabs of the main screen).
+        val first = card()
+        tvRow = linkRow("TV", "", "tv") { startActivity(Intent(this, TvActivity::class.java)) }
+        first.addView(tvRow)
+        first.rule()
+        first.addView(linkRow("Podcasts", "Articles, notes and scripts, read aloud", "headphones") {
+            startActivity(Intent(this, PodcastActivity::class.java))
+        })
+        page.addView(first)
 
         val glasses = page.section("Glasses", "set_glasses", "glasses", open = true)
         glassesState = text("", 13.5f, Ui.MUTED)
@@ -214,7 +224,7 @@ class SettingsActivity : Activity() {
         key.addField(serverPassword)
         key.addView(button("Install the key") {
             val s = settings.active()
-            if (s == null) keyState.text = "Add a server first (Terminal tab)."
+            if (s == null) keyState.text = "Add a server first (Glasses tab, Terminal)."
             else install(s.host, s.port, s.user)
         })
         key.addView(subhead("Or use a key you have"))
@@ -228,14 +238,6 @@ class SettingsActivity : Activity() {
         key.addField(passphrase)
         key.addView(button("Save the pasted key") { save(pasted.text.toString().toByteArray()) })
 
-        val tv = page.section("TV remote", "set_tv", "screen",
-            hint = "A Vizio SmartCast TV on this Wi-Fi. Alt+Y turns the keyboard into its remote; Alt+Y again, or five " +
-                "idle minutes, gives the keyboard back.")
-        tv.addView(text(if (Vizio.paired(settings)) "Paired with the TV at ${settings.tvHost}" else "Not paired yet",
-            12.5f, Ui.FAINT))
-        tv.addView(button(if (Vizio.paired(settings)) "Open the remote" else "Find and pair the TV") {
-            startActivity(Intent(this, TvActivity::class.java))
-        })
         // Smart home (Home.kt; Alt+O on the glasses): Roku TVs found on the Wi-Fi, Home Assistant's entities.
         val home = page.section("Smart home", "set_home", "spark",
             hint = "Alt+O on the glasses: the TVs, and Home Assistant's lights, switches, players and thermostats, one row each.")
@@ -404,6 +406,8 @@ class SettingsActivity : Activity() {
         }
         showGlasses()
         showDiagnostics()
+        tvRow.findViewWithTag<TextView>("sub")?.text = if (Vizio.paired(settings)) "The remote · paired with the TV at " +
+            settings.tvHost else "The remote · not paired yet"
         val mic = Tunes.allowed(this)
         tunesState.text = if (mic) "Follows the music playing on the phone (Android's output mix; nothing is recorded or kept)."
             else "Without the microphone it keeps a steady tempo."
@@ -501,6 +505,7 @@ class SettingsActivity : Activity() {
     private lateinit var tunesButton: android.view.View
     private lateinit var permissions: TextView
     private lateinit var glassesState: TextView
+    private lateinit var tvRow: android.view.View
     private lateinit var connect: Switch
     private lateinit var keyState: TextView
     private lateinit var pasted: EditText

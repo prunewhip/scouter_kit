@@ -5,7 +5,7 @@ import android.content.Intent
 import android.os.Bundle
 
 // Podcasts on a screen of its own: where texts shared from other apps arrive (Share: Vox Podcasts) and where "Episode
-// ready" opens. The same page as the app's Podcasts tab (PodcastPage).
+// ready" opens, and Settings, Podcasts. The page PodcastPage.
 class PodcastActivity : Activity() {
     private lateinit var podcasts: PodcastPage
 

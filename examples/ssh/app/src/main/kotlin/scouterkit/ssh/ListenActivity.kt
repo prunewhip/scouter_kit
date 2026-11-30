@@ -10,7 +10,6 @@ import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.view.inputmethod.EditorInfo
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -34,9 +33,6 @@ class ListenActivity : Activity(), HearingCheck.Ui {
             "rainbow is a division of white light into many beautiful colors. These take the shape of a long round arch, " +
             "with its path high above, and its two ends apparently beyond the horizon. There is, according to legend, a " +
             "boiling pot of gold at one end. People look, but no one ever finds it."
-        // The chat, kept while the app runs (leaving the page and coming back keeps it).
-        val chat = ArrayList<Msg>()
-        private var askDeep = false
         private val TABS = listOf(Triple("live", "Live", "mic"), Triple("people", "People", "eye"),
             Triple("ask", "Ask", "spark"), Triple("more", "More", "list"))
     }
@@ -74,7 +70,8 @@ class ListenActivity : Activity(), HearingCheck.Ui {
     private var recorder: VoiceRecorder? = null
     private var recordText = ""
 
-    // Ask.
+    // Ask (AskPage: the same page as the app's Ask tab).
+    private lateinit var askPage: AskPage
 
     // More and its pages.
     private lateinit var moreBody: LinearLayout
@@ -146,7 +143,8 @@ class ListenActivity : Activity(), HearingCheck.Ui {
         setContentView(root)
         tabViews["live"] = buildLive()
         tabViews["people"] = scrolled { peopleBody = it }
-        tabViews["ask"] = buildAsk()
+        askPage = AskPage(this, titled = false)
+        tabViews["ask"] = askPage.view
         tabViews["more"] = scrolled { moreBody = it }
         for (v in tabViews.values) content.addView(v, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         tab = getSharedPreferences("ui", Context.MODE_PRIVATE).getString("listen_tab2", "live") ?: "live"
@@ -269,6 +267,7 @@ class ListenActivity : Activity(), HearingCheck.Ui {
         when (k) {
             "live" -> { loadLive(); showNow() }
             "people" -> showPeople()
+            "ask" -> askPage.refresh()
             "more" -> showMore(subpage)
         }
     }
@@ -665,293 +664,6 @@ class ListenActivity : Activity(), HearingCheck.Ui {
             }
             recorder = null
         }).also { it.start() }
-    }
-
-    // ------------------------------------------------ Ask: a chat with Vox about what was said
-
-    // One message of the chat: yours (mine) or Vox's, with what Vox read (evidence), its notes, its check.
-    class Msg(val mine: Boolean, var text: String, val question: String = "") {
-        var meta = ""
-        var feedback = ""
-        var notes: List<String> = emptyList()
-        var evidence = ""
-        var deep = false
-    }
-
-    private lateinit var chatScroll: ScrollView
-    private lateinit var chatList: LinearLayout
-    private lateinit var askInput: android.widget.EditText
-    private lateinit var progBox: LinearLayout
-    private lateinit var progBar: Progress
-    private lateinit var progText: TextView
-    private lateinit var scopeRow: LinearLayout
-    private var askScope = "auto"
-    private var asking = false
-    private var answerView: TextView? = null
-
-    private fun buildAsk(): View {
-        val box = column()
-        // The time to look in, and how hard to think.
-        scopeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(dp(12), dp(2), dp(12), dp(6)) }
-        box.addView(android.widget.HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-            addView(scopeRow)
-        })
-        showScopes()
-        chatList = column().apply { setPadding(dp(14), dp(4), dp(14), dp(12)) }
-        chatScroll = ScrollView(this).apply { addView(chatList) }
-        box.addView(chatScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-        // While Vox works: what it does, the bar, the time left, Stop.
-        progBox = column().apply {
-            setPadding(dp(14), dp(8), dp(14), dp(6))
-            visibility = View.GONE
-        }
-        val pr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        progText = text("", 12.5f, Ui.ACCENT, Ui.BOLD)
-        pr.addView(progText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        pr.addView(chip("Stop", false) { Think.cancel() })
-        progBox.addView(pr)
-        progBar = Progress(this)
-        progBox.addView(progBar, lp().apply { topMargin = dp(6) })
-        box.addView(progBox)
-        // The input bar.
-        val bar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(6), dp(12), dp(10))
-        }
-        askInput = android.widget.EditText(this).apply {
-            hint = "Ask anything said… (or: find <words>)"
-            setTextColor(Ui.TEXT)
-            setHintTextColor(Ui.FAINT)
-            textSize = 15.5f
-            background = rounded(Ui.RAISED, dp(22).toFloat())
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-            maxLines = 4
-            imeOptions = EditorInfo.IME_ACTION_SEND
-            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
-            setOnEditorActionListener { _, _, _ -> send(); true }
-        }
-        bar.addView(askInput, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        val go = FrameLayout(this).apply {
-            background = accentGradient(dp(22).toFloat())
-            isClickable = true
-            setOnClickListener { send() }
-            addView(IconView(this@ListenActivity, "next", 22, Ui.ON_ACCENT), FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
-        }
-        bar.addView(go, LinearLayout.LayoutParams(dp(44), dp(44)).apply { leftMargin = dp(8) })
-        box.addView(bar)
-        drawChat()
-        return box
-    }
-
-    private fun showScopes() {
-        scopeRow.removeAllViews()
-        for (sc in Think.SCOPES) {
-            val on = sc.key == askScope
-            scopeRow.addView(chip(sc.label, on) {
-                askScope = sc.key
-                showScopes()
-                if (chat.isEmpty()) drawChat()
-            }, lp(ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(6) })
-        }
-        scopeRow.addView(chip(if (askDeep) "Deep: on" else "Deep: off", askDeep) {
-            askDeep = !askDeep
-            showScopes()
-        })
-    }
-
-    // The chat, or (empty) what there is to ask about: today and this week in numbers, and questions to start with.
-    private fun drawChat() {
-        chatList.removeAllViews()
-        if (chat.isEmpty()) {
-            chatList.addView(text("Ask Vox", 24f, Ui.TEXT, Ui.BLACK).apply { setPadding(dp(2), dp(10), 0, dp(2)) })
-            chatList.addView(text("About anything said, on this phone. Big questions are read in parts, with a bar and the " +
-                "time left. Listen pauses while Vox thinks and catches up after.", 13f, Ui.MUTED).apply { setPadding(dp(2), 0, 0, dp(8)) })
-            val today = card()
-            today.addView(caps("today"))
-            val tInfo = text("…", 14f, Ui.TEXT).apply { setPadding(0, dp(4), 0, 0) }
-            today.addView(tInfo)
-            chatList.addView(today)
-            val week = card()
-            week.addView(caps("this week"))
-            val wInfo = text("…", 14f, Ui.TEXT).apply { setPadding(0, dp(4), 0, 0) }
-            week.addView(wInfo)
-            chatList.addView(week)
-            val sug = column()
-            chatList.addView(caps("try", Ui.FAINT).apply { setPadding(dp(2), dp(6), 0, dp(4)) })
-            chatList.addView(sug)
-            Thread {
-                val now = System.currentTimeMillis()
-                val t = Think.info(this, ListenDb.dayStart(now), now + 1)
-                val w = Think.span("week", "", now)?.let { Think.info(this, it.first, it.second) } ?: ""
-                val people = ListenDb.get(this).personList().filter { it.first != Speakers.ME }.map { it.second }
-                main.post {
-                    tInfo.text = t
-                    wInfo.text = w
-                    val ideas = mutableListOf("Summarize today", "What did I promise to do?", "Action items this week",
-                        "Any decisions made this week?", "What was talked about yesterday?")
-                    people.firstOrNull()?.let { ideas.add(2, "What did $it talk about today?") }
-                    for (q in ideas) sug.addView(text(q, 14.5f, Ui.TEXT).apply {
-                        background = rounded(Ui.SURFACE, dp(16).toFloat())
-                        setPadding(dp(14), dp(10), dp(14), dp(10))
-                        isClickable = true
-                        setOnClickListener { askInput.setText(q); send() }
-                    }, lp().apply { topMargin = dp(6) })
-                }
-            }.start()
-            return
-        }
-        for (m in chat) chatList.addView(bubble(m))
-        chatList.addView(chip("New chat", false) {
-            if (asking) return@chip
-            chat.clear()
-            drawChat()
-        }.apply { setPadding(dp(14), dp(8), dp(14), dp(8)) }, lp(ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) })
-        chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }
-    }
-
-    private fun bubble(m: Msg): View {
-        if (m.mine) {
-            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END }
-            row.addView(text(m.text, 15f, Ui.TEXT).apply {
-                background = rounded(Ui.RAISED, dp(18).toFloat(), dp(1), Ui.ACCENT2)
-                setPadding(dp(14), dp(10), dp(14), dp(10))
-            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                leftMargin = dp(48); topMargin = dp(12)
-            })
-            return row
-        }
-        val col = column().apply { setPadding(0, dp(12), dp(24), 0) }
-        val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        head.addView(Avatar(this, "Vox", 26))
-        head.addView(caps("vox" + if (m.deep) " · deep" else "", Ui.ACCENT).apply { setPadding(dp(8), 0, 0, 0) })
-        col.addView(head)
-        val body = text(m.text, 15.5f, Ui.TEXT).apply {
-            setTextIsSelectable(true)
-            setPadding(dp(2), dp(6), 0, 0)
-            setLineSpacing(0f, 1.15f)
-        }
-        col.addView(body)
-        if (m === chat.lastOrNull() && asking) answerView = body
-        if (m.feedback.isNotEmpty()) col.addView(text("✓ Checked: ${m.feedback}", 12.5f, Ui.GOOD).apply { setPadding(dp(2), dp(6), 0, 0) })
-        if (m.meta.isNotEmpty()) col.addView(caps(m.meta, Ui.FAINT, 9.5f).apply { setPadding(dp(2), dp(6), 0, 0) })
-        if (m.meta.isNotEmpty()) {
-            val work = text(m.notes.joinToString("\n\n"), 12.5f, Ui.MUTED).apply {
-                visibility = View.GONE
-                setTextIsSelectable(true)
-                setPadding(dp(10), dp(8), dp(10), dp(8))
-                background = rounded(Ui.SURFACE, dp(12).toFloat())
-            }
-            val chips = mutableListOf<View>(
-                chip("Double-check", false) { recheck(m) },
-                chip("Copy", false) {
-                    val cm = getSystemService(android.content.ClipboardManager::class.java)
-                    cm?.setPrimaryClip(android.content.ClipData.newPlainText("Vox", m.text))
-                },
-            )
-            if (m.notes.isNotEmpty()) chips.add(1, chip("Show work (${m.notes.size})", false) {
-                work.visibility = if (work.visibility == View.GONE) View.VISIBLE else View.GONE
-            })
-            col.addView(chipRow(*chips.toTypedArray()))
-            col.addView(work, lp().apply { topMargin = dp(6) })
-        }
-        return col
-    }
-
-    private fun progress(label: String, fraction: Float, etaMs: Long) {
-        progBox.visibility = View.VISIBLE
-        progText.text = label + if (etaMs > 1500) " · " + Think.eta(etaMs) else ""
-        progBar.fraction = fraction
-    }
-
-    private fun send() {
-        val q = askInput.text.toString().trim()
-        if (q.isEmpty() || asking) return
-        if (!LlmModels.usable()) return run { askInput.error = "This phone or build cannot run the models" }
-        if (LlmModels.ALL.none { it.role != "embed" && LlmModels.ready(this, it) }) {
-            chat += Msg(true, q)
-            chat += Msg(false, "Download LFM2.5 1.2B first: More, AI models. Then ask again.")
-            askInput.setText("")
-            return drawChat()
-        }
-        askInput.setText("")
-        // "find …": the lines themselves (words or meaning), no model.
-        if (q.startsWith("find ", ignoreCase = true)) {
-            val what = q.substring(5).trim()
-            chat += Msg(true, q)
-            val a = Msg(false, "Finding…")
-            chat += a
-            drawChat()
-            Thread {
-                val hits = runCatching { Search.find(this, what, 40) }.getOrDefault(emptyList())
-                val names = ListenDb.get(this).names()
-                val fmt = SimpleDateFormat("EEE MMM d, h:mm a", Locale.US)
-                main.post {
-                    a.text = if (hits.isEmpty()) "Nothing found for \"$what\"." else hits.joinToString("\n\n") { h ->
-                        "${fmt.format(Date(h.line.start))} · ${names[h.line.person.ifEmpty { h.line.voice }] ?: "Someone"}" +
-                            (if (h.meaning && !h.words) " (by meaning)" else "") + "\n${h.line.text}"
-                    }
-                    a.meta = "${hits.size} found"
-                    drawChat()
-                }
-            }.start()
-            return
-        }
-        val history = chat.filter { !it.mine && it.question.isNotEmpty() }.map { it.question to it.text }
-        chat += Msg(true, q)
-        val a = Msg(false, "", q).apply { deep = askDeep }
-        chat += a
-        asking = true
-        drawChat()
-        answerView?.text = "…"
-        progress("Starting…", 0f, 0)
-        val deep = askDeep
-        val scope = askScope
-        Thread {
-            val r = runCatching {
-                Think.run(this, q, history, scope, deep, check = false,
-                    onStep = { st -> main.post { progress(st.label, st.fraction, st.etaMs) } },
-                    onText = { t -> main.post { answerView?.text = t.ifEmpty { "…" } } })
-            }.getOrElse { e -> Think.Result("It stopped: ${e.message}", "", emptyList(), 0, 0, "", 0, "", true) }
-            main.post {
-                asking = false
-                progBox.visibility = View.GONE
-                if (r == null) a.text = "Download LFM2.5 1.2B first: More, AI models."
-                else {
-                    a.text = r.answer
-                    a.feedback = r.feedback
-                    a.notes = r.notes
-                    a.evidence = r.evidence
-                    val secs = r.ms / 1000
-                    a.meta = listOfNotNull(r.model, if (r.lines > 0) "${r.lines} lines" else null,
-                        if (r.parts > 1) "${r.parts} parts" else null, "${secs / 60}:${"%02d".format(secs % 60)}",
-                        if (r.stopped) "stopped" else null).joinToString(" · ")
-                }
-                answerView = null
-                drawChat()
-            }
-        }.start()
-    }
-
-    // The check pass on an earlier answer: what it found (feedback) and the corrected answer.
-    private fun recheck(m: Msg) {
-        if (asking || m.evidence.isEmpty()) return
-        asking = true
-        progress("Double-checking against what was said…", 0.5f, 0)
-        Thread {
-            val r = runCatching { Think.check(this, m.question, m.text, m.evidence, m.deep) { } }.getOrNull()
-            main.post {
-                asking = false
-                progBox.visibility = View.GONE
-                if (r != null) {
-                    m.feedback = r.first
-                    m.text = r.second
-                }
-                drawChat()
-            }
-        }.start()
     }
 
     // ------------------------------------------------ More: a menu, each row a page
