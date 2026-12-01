@@ -22,6 +22,19 @@ object Think {
     val SCOPES = listOf(Scope("auto", "Auto"), Scope("today", "Today"), Scope("yesterday", "Yesterday"), Scope("week", "This week"),
         Scope("lastweek", "Last week"), Scope("month", "This month"), Scope("all", "All time"))
 
+    // Whose lines questions read (Ask's Who row): people's ids, and OTHERS for the voices not named (the TV, people
+    // passing by). Remembered; until chosen, the named people only (everyone when nobody is named yet).
+    const val OTHERS = "*"
+
+    private fun askPrefs(c: Context) = c.getSharedPreferences("ask", Context.MODE_PRIVATE)
+
+    fun who(c: Context, named: Set<String>): Set<String> {
+        val saved = askPrefs(c).getStringSet("who", null)?.filter { it in named || it == OTHERS }?.toSet()
+        return saved?.takeIf { it.isNotEmpty() } ?: named.ifEmpty { setOf(OTHERS) }
+    }
+
+    fun setWho(c: Context, ids: Set<String>) = askPrefs(c).edit().putStringSet("who", HashSet(ids)).apply()
+
     @Volatile private var cancelled = false
     @Volatile private var working: LlmModels.Model? = null
 
@@ -72,6 +85,14 @@ object Think {
     private fun chars(tokens: Int) = tokens * 3
     private fun tokens(chars: Int) = chars / 3 + 1
 
+    // About how many tokens an answer takes, for the time left: half its room, or about 300 for a thinker asked to
+    // skip its thinking (it keeps a thinker's room, LlmModels.MID; summaries wrote 300-440 in LlmCheck).
+    private fun expected(m: LlmModels.Model, room: Int) = if (m.prefill.isNotEmpty()) minOf(room, 300) else room / 2
+
+    // A part's notes: room to think first only for a model that does (the 2.6B skips it, and given 900 it wrote
+    // 900 tokens of notes for one part).
+    private fun notesRoom(m: LlmModels.Model, plain: Int) = if (m.thinks && m.prefill.isEmpty()) 900 else plain
+
     fun eta(ms: Long): String {
         val s = (ms / 1000).coerceAtLeast(1)
         return when {
@@ -99,26 +120,33 @@ object Think {
             val sameDay = span != null && ListenDb.dayStart(span.first) == ListenDb.dayStart(span.second - 1)
             val fmt = SimpleDateFormat(if (sameDay) "h:mm a" else "EEE MMM d h:mm a", Locale.US)
             fun row(l: ListenDb.Line) = "[${fmt.format(Date(l.start))}] " + (names[l.person.ifEmpty { l.voice }] ?: "Someone") + ": " + l.text
+            // Only the chosen people's lines (Who).
+            val named = db.personList().map { it.first }.toSet()
+            val chosen = who(c, named)
+            fun keep(l: ListenDb.Line) = (if (l.person in named) l.person else OTHERS) in chosen
             // The model's room: its context less the instructions, the chat so far and the answer.
             val past = history.takeLast(3).joinToString("\n") { (q, a) -> "Q: $q\nA: ${a.take(600)}" }
             val answerTokens = if (writer.thinks) 1500 else 600
+            val expect = expected(writer, answerTokens)
             val finalBudget = chars(writer.ctx - answerTokens - tokens(past.length) - 500).coerceAtLeast(3000)
             val partBudget = chars(quick.ctx - 300 - 400).coerceAtLeast(3000)
             // The lines.
             val pool: List<ListenDb.Line> = run {
-                val inSpan = span?.let { db.between(it.first, it.second).takeLast(60_000) }
+                val inSpan = span?.let { s -> db.between(s.first, s.second).filter { keep(it) }.takeLast(60_000) }
                 when {
                     inSpan != null && (isBroad || inSpan.sumOf { it.text.length + 30 } <= finalBudget) -> inSpan
                     inSpan != null -> {
-                        val found = Search.find(c, question, 80).map { it.line }.filter { it.start in span.first until span.second }
-                        if (found.isEmpty()) inSpan else context(db, found)
+                        val found = Search.find(c, question, 80).map { it.line }
+                            .filter { it.start in span.first until span.second && keep(it) }
+                        if (found.isEmpty()) inSpan else context(db, found).filter { keep(it) }
                     }
-                    isBroad -> db.between(ListenDb.dayStart(System.currentTimeMillis()), Long.MAX_VALUE)
-                    else -> context(db, Search.find(c, question, 60).map { it.line })
+                    isBroad -> db.between(ListenDb.dayStart(System.currentTimeMillis()), Long.MAX_VALUE).filter { keep(it) }
+                    else -> context(db, Search.find(c, question, 60).map { it.line }.filter { keep(it) }).filter { keep(it) }
                 }
             }.sortedBy { it.start }
             if (pool.isEmpty()) return@hold Result("Nothing in the transcript matches that" + (if (span != null) " in that time" else "") +
-                ".", "", emptyList(), 0, 0, writer.name, System.currentTimeMillis() - t0, "", false)
+                (if (chosen.size <= named.size) " from the people chosen (Who)" else "") + ".", "", emptyList(), 0, 0, writer.name,
+                System.currentTimeMillis() - t0, "", false)
             val rows = pool.map { row(it) }
             val now = SimpleDateFormat("EEEE, MMMM d, yyyy h:mm a", Locale.US).format(Date())
             val head = (if (past.isNotEmpty()) "Earlier in this chat:\n$past\n\n" else "") + "Now: $now\n\n"
@@ -141,7 +169,7 @@ object Think {
                 if (cur.isNotEmpty()) chunks += cur.toString()
                 parts = chunks.size
                 val est = chunks.map { Llm.estimateMs(c, quick, tokens(it.length) + 200, 220) }.toMutableList()
-                val finalEst = Llm.estimateMs(c, writer, tokens(minOf(finalBudget, parts * 900)), answerTokens / 2)
+                val finalEst = Llm.estimateMs(c, writer, tokens(minOf(finalBudget, parts * 900)), expect)
                 var planned = est.sum() + finalEst + (if (check || deep) finalEst else 0)
                 var doneEst = 0L
                 var doneReal = 0L
@@ -155,7 +183,7 @@ object Think {
                     working = quick
                     val s0 = System.currentTimeMillis()
                     val got = Llm.chat(c, quick, MAP, "Question: $question\n\nPart ${i + 1} of $parts:\n$ch",
-                        maxTokens = if (quick.thinks) 900 else 260, temp = 0.2f) ?: ""
+                        maxTokens = notesRoom(quick, 260), temp = 0.2f) ?: ""
                     doneReal += System.currentTimeMillis() - s0
                     doneEst += est[i]
                     val t = got.trim()
@@ -183,7 +211,7 @@ object Think {
                         if (cancelled) break
                         onStep(Step("Combining notes ${k + 1} of ${groups.size}", doneEst.toFloat() / planned, left(), parts, parts))
                         val s0 = System.currentTimeMillis()
-                        next += (Llm.chat(c, quick, COMBINE, "Question: $question\n\nNotes:\n$grp", maxTokens = if (quick.thinks) 900 else 320,
+                        next += (Llm.chat(c, quick, COMBINE, "Question: $question\n\nNotes:\n$grp", maxTokens = notesRoom(quick, 320),
                             temp = 0.2f) ?: "").trim()
                         doneReal += System.currentTimeMillis() - s0
                         doneEst += more[k]
@@ -196,16 +224,17 @@ object Think {
                 if (!cancelled) onStep(Step("Writing the answer", doneEst.toFloat() / planned, left(), parts, parts))
             }
             if (cancelled) return@hold Result("Stopped.", "", notes, pool.size, parts, writer.name, System.currentTimeMillis() - t0, evidence, true)
-            if (parts == 1) onStep(Step("Writing the answer", 0.1f, Llm.estimateMs(c, writer, tokens(evidence.length) + 400, answerTokens / 2), 1, 1))
+            if (parts == 1) onStep(Step("Writing the answer", 0.1f, Llm.estimateMs(c, writer, tokens(evidence.length) + 400, expect), 1, 1))
             working = writer
             val label = if (parts == 1) "Transcript lines (${pool.size}):" else "Notes taken from ${pool.size} transcript lines in $parts parts:"
             var answer = Llm.chat(c, writer, ANSWER, "$head$label\n$evidence\n\nQuestion: $question", maxTokens = answerTokens,
                 onText = onText) ?: "The model could not answer (the request was too long)."
-            if (answer.isBlank()) answer = "The model returned nothing. Ask again (it moves to the CPU after a GPU failure), or try Deep."
+            if (answer.isBlank()) answer = if (cancelled) "Stopped." else
+                "The model returned nothing. Ask again (it moves to the CPU after a GPU failure), or try Deep."
             var feedback = ""
             if ((check || deep) && !cancelled && answer.isNotBlank()) {
                 onStep(Step("Double-checking the answer", 0.95f, Llm.estimateMs(c, writer, tokens(evidence.length + answer.length) + 300,
-                    answerTokens / 2), parts, parts))
+                    expect), parts, parts))
                 val r = Llm.chat(c, writer, CHECK, "Question: $question\n\nEvidence:\n${evidence.take(finalBudget - answer.length)}\n\n" +
                     "Draft answer:\n$answer", maxTokens = answerTokens) ?: ""
                 val fi = r.indexOf("FEEDBACK:", ignoreCase = true)
@@ -220,7 +249,8 @@ object Think {
                 }
             }
             working = null
-            Log.i(ScouterService.TAG, "think: ${pool.size} lines, $parts parts, ${System.currentTimeMillis() - t0} ms")
+            Log.i(ScouterService.TAG, "think: ${pool.size} lines (who: ${chosen.size} of ${named.size + 1}), $parts parts, " +
+                "${System.currentTimeMillis() - t0} ms")
             Result(answer, feedback, notes, pool.size, parts, writer.name, System.currentTimeMillis() - t0, evidence, cancelled)
         }
     }
@@ -241,7 +271,7 @@ object Think {
             val now = SimpleDateFormat("EEEE, MMMM d, yyyy h:mm a", Locale.US).format(Date())
             val user = (if (past.isNotEmpty()) "Earlier in this chat:\n$past\n\n" else "") + "Now: $now\n\n$question"
             val answerTokens = if (m.thinks) 1500 else 600
-            onStep(Step("Writing the answer", 0.1f, Llm.estimateMs(c, m, tokens(user.length) + 100, answerTokens / 2), 1, 1))
+            onStep(Step("Writing the answer", 0.1f, Llm.estimateMs(c, m, tokens(user.length) + 100, expected(m, answerTokens)), 1, 1))
             working = m
             var answer = Llm.chat(c, m, GENERAL, user, maxTokens = answerTokens, onText = onText)
                 ?: "The model could not answer (the question was too long)."

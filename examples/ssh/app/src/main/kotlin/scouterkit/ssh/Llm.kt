@@ -171,10 +171,10 @@ object Llm {
     fun onGpu(c: Context, m: LlmModels.Model) = m.role != "embed" && (forceGpu ?: Settings(c).llmGpu) && !gpuFailed(c, m) &&
         gpu(c).isNotEmpty()
 
-    // Failures recorded before 1.31 may have been the 2.6B thinking past its room, not the GPU: each model tries
-    // the GPU once more.
+    // Failures recorded before 1.31 may have been the 2.6B thinking past its room, and before 1.39 a Stop pressed
+    // while it read: not the GPU. Each model tries the GPU once more.
     private fun gpuPrefs(c: Context) = c.getSharedPreferences("llm_gpu", Context.MODE_PRIVATE).also { p ->
-        if (!p.getBoolean("_thinking_fix", false)) p.edit().clear().putBoolean("_thinking_fix", true).apply()
+        if (!p.getBoolean("_stop_fix", false)) p.edit().clear().putBoolean("_stop_fix", true).apply()
     }
     fun gpuFailed(c: Context, m: LlmModels.Model) = gpuPrefs(c).getBoolean(m.id, false)
 
@@ -264,19 +264,25 @@ object Llm {
         }, "llm-sweep").apply { isDaemon = true; start() }
     }
 
+    // Models asked to stop (Ask's Stop, LlmCheck's stop): the call ends early, and that is not a failure.
+    private val stopAsked: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
     fun stop(m: LlmModels.Model) {
+        stopAsked += m.id
         synchronized(loaded) { loaded[m.id] }?.let { LlmNative.stop(it.handle) }
     }
 
     // A chat turn (LFM2.5's ChatML): the answer, its thinking left out; onText gets the answer so far as it grows.
     // Null when the model is not there or the prompt was too long.
     // On the GPU, an answer that came out empty or broken: the model goes to the CPU (remembered) and is asked again.
+    // Stopped on purpose (stop) is neither: the call just ends.
     // format: the whole prompt with {system} and {user} in it, in place of the model's own (LlmCheck's test files).
     fun chat(c: Context, m: LlmModels.Model, system: String, user: String, maxTokens: Int = 700, temp: Float = 0.3f,
              onText: ((String) -> Unit)? = null, format: String? = null): String? = hold {
+        stopAsked -= m.id
         val gpuNow = onGpu(c, m)
         val (text, failed) = chatOnce(c, m, system, user, maxTokens, temp, onText, format)
-        if (gpuNow && failed) {
+        if (gpuNow && failed && m.id !in stopAsked) {
             Log.w(ScouterService.TAG, "llm: ${m.name} failed on the GPU: the CPU from now on (AI models, Use the GPU, tries again)")
             gpuPrefs(c).edit().putBoolean(m.id, true).apply()
             unload(m.id)
@@ -289,6 +295,7 @@ object Llm {
     private fun chatOnce(c: Context, m: LlmModels.Model, system: String, user: String, maxTokens: Int, temp: Float,
                          onText: ((String) -> Unit)?, format: String? = null): Pair<String?, Boolean> = synchronized(lock(m.id)) {
         val l = get(c, m) ?: return null to false
+        if (m.id in stopAsked) return "" to false // stopped while it loaded
         // LFM2.5's ChatML; a test file in its own format (its GGUF's template) when llama.cpp knows it.
         val own = if (m.path == null) null else runCatching {
             LlmNative.template(l.handle, system.toByteArray(), user.toByteArray())?.let { String(it, Charsets.UTF_8) }
@@ -313,7 +320,7 @@ object Llm {
         fun rate(n: Long, us: Long) = if (us > 0) (n * 1_000_000 / us) else 0
         Log.i(ScouterService.TAG, "llm: ${m.name} (${if (onGpu(c, m)) "GPU" else "CPU"}): read ${t[0]} tokens in ${t[1] / 1000} ms " +
             "(${rate(t[0], t[1])}/s), wrote ${t[2]} in ${t[3] / 1000} ms (${rate(t[2], t[3])}/s); answer ${shown.length} chars" +
-            if (t[4] != 0L) ", error ${t[4]} (code ${t[5]})" else "")
+            (if (t[4] != 0L) ", error ${t[4]} (code ${t[5]})" else "") + if (m.id in stopAsked) ", stopped" else "")
         if (t[4] == 0L && m.path == null) runCatching { learn(c, m, t) }
         if (t[4] == 1L) return null to false // the prompt did not fit
         // Broken: an error, nothing written, or the same few characters over and over (bad numbers on a GPU). Still

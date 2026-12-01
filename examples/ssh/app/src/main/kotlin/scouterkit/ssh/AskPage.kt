@@ -47,6 +47,15 @@ class AskPage(private val a: Activity, private val titled: Boolean) {
         orientation = LinearLayout.HORIZONTAL
         setPadding(a.dp(12), a.dp(2), a.dp(12), a.dp(6))
     }
+    private val whoRow = LinearLayout(a).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(a.dp(12), 0, a.dp(12), a.dp(6))
+    }
+    private val whoScroll = HorizontalScrollView(a).apply {
+        isHorizontalScrollBarEnabled = false
+        addView(whoRow)
+    }
     private val progBox: LinearLayout
     private val progBar = Progress(a)
     private val progText = a.text("", 12.5f, Ui.ACCENT, Ui.BOLD)
@@ -63,6 +72,7 @@ class AskPage(private val a: Activity, private val titled: Boolean) {
         view.addView(a.segmented(listOf("said" to "What was said", "general" to "General"), if (general) "general" else "said") {
             general = it == "general"
             showScopes()
+            loadWho()
             if (chat.isEmpty()) drawChat()
         }.apply { (layoutParams as? ViewGroup.MarginLayoutParams)?.apply { leftMargin = a.dp(14); rightMargin = a.dp(14) } })
         // The time to look in, and how hard to think.
@@ -70,6 +80,8 @@ class AskPage(private val a: Activity, private val titled: Boolean) {
             isHorizontalScrollBarEnabled = false
             addView(scopeRow)
         })
+        // Whose lines to read.
+        view.addView(whoScroll)
         chatScroll = ScrollView(a).apply { addView(chatList) }
         view.addView(chatScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         // While Vox works: what it does, the bar, the time left, Stop.
@@ -111,6 +123,7 @@ class AskPage(private val a: Activity, private val titled: Boolean) {
         bar.addView(go, LinearLayout.LayoutParams(a.dp(44), a.dp(44)).apply { leftMargin = a.dp(8) })
         view.addView(bar)
         showScopes()
+        loadWho()
         drawChat()
     }
 
@@ -122,6 +135,7 @@ class AskPage(private val a: Activity, private val titled: Boolean) {
     // Shown again: the chat as it is now (it is shared with the other Ask page).
     fun refresh() {
         if (!asking) progBox.visibility = View.GONE
+        loadWho()
         drawChat()
     }
 
@@ -142,6 +156,34 @@ class AskPage(private val a: Activity, private val titled: Boolean) {
             deep = !deep
             showScopes()
         })
+    }
+
+    // Who: a chip per named person and one for the voices not named (the TV, people passing by), remembered
+    // (Think.who). Not in General.
+    private fun loadWho() {
+        if (general) return run { whoScroll.visibility = View.GONE }
+        Thread {
+            val people = runCatching { ListenDb.get(a).personList() }.getOrDefault(emptyList())
+            main.post { drawWho(people) }
+        }.start()
+    }
+
+    private fun drawWho(people: List<Triple<String, String, Boolean>>) {
+        whoRow.removeAllViews()
+        whoScroll.visibility = if (general) View.GONE else View.VISIBLE
+        val named = people.map { it.first }.toSet()
+        val chosen = Think.who(a, named)
+        whoRow.addView(a.caps("who", Ui.FAINT).apply { setPadding(a.dp(4), 0, a.dp(8), 0) })
+        for ((id, name) in people.map { it.first to it.second.ifBlank { "Unnamed" } } + (Think.OTHERS to "Others")) {
+            val on = id in chosen
+            whoRow.addView(a.chip(name, on) {
+                val next = if (on) chosen - id else chosen + id
+                if (next.isNotEmpty()) {
+                    Think.setWho(a, next)
+                    drawWho(people)
+                }
+            }, lp(ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = a.dp(6) })
+        }
     }
 
     // The chat, or (empty) what there is to ask about, and questions to start with.
