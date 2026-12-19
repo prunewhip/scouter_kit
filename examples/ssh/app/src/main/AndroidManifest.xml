@@ -16,6 +16,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <!-- Car mode listening on the phone's own microphone while Vox is in the back. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <!-- Radio Kiri playing with the screen off. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <!-- Updates from inside the app (Settings, Troubleshooting): Android asks before installing. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Termux on this phone as the server: its sshd started through Termux's RUN_COMMAND. -->
@@ -97,6 +99,24 @@
         <activity android:name=".ListenActivity" android:exported="false" />
         <activity android:name=".CopilotActivity" android:exported="false" />
         <activity android:name=".LearnActivity" android:exported="false" />
+        <!-- Radio Kiri, polite Japanese for the road (KiriPlayer.kt): a game of its own, with its own icon and place in Recents. -->
+        <activity
+            android:name=".KiriActivity"
+            android:exported="true"
+            android:icon="@mipmap/ic_kiri"
+            android:roundIcon="@mipmap/ic_kiri"
+            android:label="@string/kiri_name"
+            android:launchMode="singleTask"
+            android:taskAffinity="scouterkit.ssh.kiri">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <service
+            android:name=".KiriService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
         <!-- Podcasts: also a place to Share text to (any app, Claude included), and a launch target for a text dropped in its inbox. -->
         <activity android:name=".PodcastActivity" android:exported="true" android:label="Vox Podcasts" android:launchMode="singleTop">
             <intent-filter>

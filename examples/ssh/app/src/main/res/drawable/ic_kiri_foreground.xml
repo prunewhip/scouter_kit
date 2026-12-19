@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Radio Kiri's launcher icon: a lantern over the mist. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:pathData="M20,54 A34,34 0 1 1 88,54 A34,34 0 1 1 20,54 Z">
+        <aapt:attr name="android:fillColor"><gradient android:type="radial" android:centerX="54" android:centerY="54" android:gradientRadius="34"><item android:offset="0.000" android:color="#99FFB347" /><item android:offset="1.000" android:color="#00FFB347" /></gradient></aapt:attr>
+    </path>
+    <path android:pathData="M42.5,35.1 C31.0,44.0 31.0,64.5 42.5,73.5 L65.5,73.5 C77.0,64.5 77.0,44.0 65.5,35.1 Z">
+        <aapt:attr name="android:fillColor"><gradient android:type="linear" android:startX="0" android:startY="35.08" android:endX="0" android:endY="73.48"><item android:offset="0.000" android:color="#FFFFE9A8" /><item android:offset="0.500" android:color="#FFFFB347" /><item android:offset="1.000" android:color="#FFF0722A" /></gradient></aapt:attr>
+    </path>
+    <path android:fillColor="#FF2A1633" android:pathData="M42.5,35.1 L65.5,35.1 L65.5,30.0 L42.5,30.0 Z M43.8,73.5 L64.2,73.5 L64.2,78.6 L43.8,78.6 Z" />
+    <path android:strokeColor="#FFB4501C" android:strokeWidth="1.54" android:strokeLineCap="round" android:strokeLineJoin="round" android:strokeAlpha="0.6" android:pathData="M36.1,46.6 L71.9,46.6 M34.2,55.6 L73.8,55.6 M36.1,64.5 L71.9,64.5" />
+    <path android:strokeColor="#FF2A1633" android:strokeWidth="3" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M54,20 V31" />
+    <path android:strokeColor="#FFF3EEFF" android:strokeWidth="4" android:strokeLineCap="round" android:strokeLineJoin="round" android:strokeAlpha="0.9" android:pathData="M20,74 C32,68 42,80 54,74 C66,68 76,80 88,74" />
+    <path android:strokeColor="#FFF3EEFF" android:strokeWidth="3" android:strokeLineCap="round" android:strokeLineJoin="round" android:strokeAlpha="0.55" android:pathData="M26,83 C36,78 44,87 54,83 C64,78 72,87 82,83" />
+</vector>

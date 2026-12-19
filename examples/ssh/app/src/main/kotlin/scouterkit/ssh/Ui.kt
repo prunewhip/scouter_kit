@@ -733,6 +733,12 @@ object Icons {
                 line(8f, 9f, 16f, 9f)
                 line(8f, 12.3f, 13.5f, 12.3f)
             }
+            "lantern" -> {
+                rect(5.5f, 6f, 18.5f, 18f, 5f)
+                line(9.5f, 3f, 14.5f, 3f)
+                line(9.5f, 21f, 14.5f, 21f)
+                line(5.5f, 12f, 18.5f, 12f)
+            }
             "headphones" -> {
                 arc(4f, 4f, 20f, 20f, 180f, 180f)
                 rect(3.2f, 12f, 7.4f, 19.5f, 1.8f)

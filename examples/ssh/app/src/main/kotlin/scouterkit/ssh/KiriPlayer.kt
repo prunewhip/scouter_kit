@@ -1,0 +1,799 @@
+package scouterkit.ssh
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.ServiceInfo
+import android.graphics.drawable.Icon
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioTrack
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMetadata
+import android.media.PlaybackParams
+import android.media.session.MediaSession
+import android.media.session.PlaybackState
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.PowerManager
+import android.os.Process
+import android.os.SystemClock
+import android.util.Log
+import android.view.KeyEvent
+import java.nio.ByteOrder
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sin
+import kotlin.math.sqrt
+import kotlin.math.tanh
+
+// Plays Radio Kiri's drives (KiriDrive.kt), one into the next without a gap. Everything is mixed live: the music's
+// layers loop under the scenes and bow to the voices; the lines, songs and rewards start on their own sample.
+//
+// The steering wheel (its own media session, or Car mode's keys when that is on):
+//   Back      the last line again, at once. Quickly again: the line before. The same line a second time: slower.
+//   Next      one line on. Quickly again: the next scene.
+//   Play      pause, and on again from the start of the line. A call or the navigation's voice does the same.
+object KiriPlayer {
+    private const val RATE = KiriBook.RATE
+    private const val BLOCK = 480 // 10 ms
+    private const val HOP = 480 // the loudness curve of a line, a value per 10 ms
+    private const val DOUBLE = 1500L // a second press this soon means more than the first
+    private const val AHEAD = 35L * RATE // decoded this far ahead...
+    private const val BEHIND = 45L * RATE // ...and kept this far back
+    private const val SLOW = 0.82f
+    private const val KEEP = 30 * 60_000L // paused this long, it is put away
+
+    // A decoded sound: 16 bit, mono or stereo. env: how loud a voice is over time (10 ms steps, from 60 ms before).
+    private class Pcm(val x: ShortArray, val channels: Int, val env: FloatArray?) {
+        val frames = x.size / channels
+    }
+
+    private val main = Handler(Looper.getMainLooper())
+    private var app: Context? = null
+    private var session: MediaSession? = null
+    private var focus: AudioFocusRequest? = null
+    private var wake: PowerManager.WakeLock? = null
+    private var resume = false // paused by a call or the navigation: goes on by itself
+    private var pausedAt = 0L
+
+    @Volatile var playing = false
+        private set
+    @Volatile var drive: KiriDrive? = null
+        private set
+    @Volatile var loading = false // the book and the music are being read
+        private set
+    @Volatile var problem: String? = null
+        private set
+    @Volatile private var next: KiriDrive? = null
+    @Volatile private var pos = 0L // the next frame to mix
+    @Volatile private var jump = -1L
+    @Volatile private var floor = 0L // where the last jump went: nothing earlier is heard any more
+    @Volatile private var speed = 1f
+    @Volatile private var queued = 0L // frames handed to Android and not yet heard
+    @Volatile private var mixer: Thread? = null
+    @Volatile private var loader: Thread? = null
+    private val pcm: MutableMap<String, Pcm> = ConcurrentHashMap()
+    private val loops: MutableMap<String, Pcm> = ConcurrentHashMap()
+    private val wakeLoader = Object()
+
+    var onChange: (() -> Unit)? = null // the page, on the main thread
+
+    val position: Double get() = max(pos - queued, floor).toDouble() / RATE
+    val cue: KiriDrive.Cue? get() = drive?.let { it.cues.getOrNull(it.cueAt(position)) }
+
+    // ---- start, pause, stop (main thread)
+
+    fun prepare(c: Context) {
+        if (app == null) app = c.applicationContext
+        KiriState.open(c.applicationContext)
+    }
+
+    fun play(c: Context) {
+        prepare(c)
+        if (playing) return
+        val a = app ?: return
+        if (!takeFocus(a)) {
+            problem = "Another app holds the sound (a call?)"
+            changed()
+            return
+        }
+        problem = null
+        resume = false
+        Learn.session?.finish()
+        runCatching { a.startForegroundService(Intent(a, KiriService::class.java)) }
+            .onFailure { Log.w(ScouterService.TAG, "kiri: no foreground service: ${it.message}") }
+        openSession(a)
+        if (wake == null) wake = a.getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "vox:kiri").apply { setReferenceCounted(false) }
+        wake?.acquire(4 * 3600_000L)
+        playing = true
+        main.removeCallbacks(putAway)
+        if (loader == null) loader = Thread({ load(a) }, "kiri-load").apply { start() }
+        startMixer()
+        main.removeCallbacks(tick)
+        main.post(tick)
+        show()
+    }
+
+    private fun startMixer() {
+        if (mixer != null) return
+        mixer = Thread({ mix() }, "kiri-mix").apply { start() }
+    }
+
+    // Paused: the line it was in starts again afterwards.
+    fun pause(again: Boolean = false) {
+        if (!playing) return
+        playing = false
+        resume = again
+        pausedAt = SystemClock.elapsedRealtime()
+        drive?.let { d ->
+            settle()
+            val i = said(d, d.cueAt(position))
+            leap(d.cues.getOrNull(i)?.at ?: 0.0)
+        }
+        if (!again) dropFocus()
+        wake?.release()
+        main.removeCallbacks(putAway)
+        main.postDelayed(putAway, KEEP)
+        KiriState.save()
+        show()
+    }
+
+    fun toggle(c: Context) = if (playing) pause() else play(c)
+
+    private val putAway = Runnable { if (!playing) stop() }
+
+    // Put away: the sounds are freed, the place in the drive is kept while the app lives.
+    fun stop() {
+        pause()
+        main.removeCallbacks(tick)
+        dropFocus()
+        loader?.interrupt()
+        loader = null
+        session?.release()
+        session = null
+        pcm.clear()
+        loops.clear()
+        app?.let { it.stopService(Intent(it, KiriService::class.java)) }
+        changed()
+    }
+
+    // Again from the top, rolled afresh, with the settings as they are now (Ren's voice, the sounds).
+    fun restart() {
+        val d = drive ?: return
+        if (!KiriBook.ready) return
+        next = null
+        drive = KiriDrive(d.n)
+        last = -1
+        replay = -1
+        knew = null
+        leap(0.0)
+        changed()
+    }
+
+    // ---- the wheel
+
+    private var last = -1 // the line the ticker saw last
+    private var replay = -1
+    private var backAt = -DOUBLE
+    private var nextAt = -DOUBLE
+    private var keyAt = 0L
+    private var keyCode = 0
+    private var knew: Pair<String, Long>? = null
+
+    // Skips what is only a sound: the last thing said.
+    private fun said(d: KiriDrive, from: Int): Int {
+        var i = from
+        while (i > 0 && d.cues[i].who == "snd") i--
+        return max(i, 0)
+    }
+
+    private fun leap(at: Double, pace: Float = 1f) {
+        speed = pace
+        jump = max((at * RATE).toLong() - RATE / 100, 0L)
+        synchronized(wakeLoader) { wakeLoader.notifyAll() }
+    }
+
+    // Presses faster than the mixer's next block build on each other.
+    private fun now(): Double = jump.let { if (it >= 0) it.toDouble() / RATE + 0.011 else position }
+
+    fun back() {
+        val d = drive ?: return
+        val t = SystemClock.uptimeMillis()
+        val quick = t - backAt < DOUBLE
+        settle()
+        val here = now()
+        var i = said(d, d.cueAt(here))
+        if (quick || here - d.cues[i].at < 0.7) i = said(d, max(i - 1, 0))
+        val slow = !quick && replay == i
+        replay = i
+        backAt = t
+        knew = null
+        if (!quick) for (k in i downTo max(i - 2, 0)) {
+            val key = d.cues[k].key ?: continue
+            KiriState.back(key)
+            break
+        }
+        last = i
+        leap(d.cues[i].at, if (slow) SLOW else 1f)
+        Log.i(ScouterService.TAG, "kiri: back to line $i${if (slow) ", slower" else ""}")
+        changed()
+    }
+
+    fun skip() {
+        val d = drive ?: return
+        val t = SystemClock.uptimeMillis()
+        val quick = t - nextAt < DOUBLE
+        val here = now()
+        val i = d.cueAt(here)
+        nextAt = t
+        replay = -1
+        if (quick) {
+            knew = null
+            leap(d.parts.firstOrNull { it > here + 0.3 } ?: d.cues.last().at)
+        } else {
+            settle()
+            d.cues[i].key?.let { knew = it to t + DOUBLE }
+            leap(d.cues[min(i + 1, d.cues.size - 1)].at)
+        }
+        Log.i(ScouterService.TAG, "kiri: next ${if (quick) "scene" else "line"}")
+        changed()
+    }
+
+    // One Next on a phrase, and no second one after it: that phrase is known.
+    private fun settle() {
+        val (key, until) = knew ?: return
+        if (SystemClock.uptimeMillis() < until) return
+        knew = null
+        KiriState.knows(key)
+    }
+
+    // A media key; true when it was Kiri's. Car mode asks first: Kiri has the wheel while it plays, and Play for half
+    // an hour after a pause.
+    fun key(code: Int): Boolean {
+        if (drive == null) return false
+        val recent = playing || SystemClock.elapsedRealtime() - pausedAt < KEEP
+        when (code) {
+            KeyEvent.KEYCODE_MEDIA_NEXT, KeyEvent.KEYCODE_MEDIA_PREVIOUS, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD,
+            KeyEvent.KEYCODE_MEDIA_REWIND, KeyEvent.KEYCODE_MEDIA_STOP -> if (!playing) return false
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE,
+            KeyEvent.KEYCODE_HEADSETHOOK -> if (!recent) return false
+            else -> return false
+        }
+        main.post { press(code) }
+        return true
+    }
+
+    private fun press(code: Int) {
+        val t = SystemClock.uptimeMillis()
+        if (code == keyCode && t - keyAt < 150) return // a car that sends one press twice
+        keyAt = t
+        keyCode = code
+        val c = app ?: return
+        when (code) {
+            KeyEvent.KEYCODE_MEDIA_NEXT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> skip()
+            KeyEvent.KEYCODE_MEDIA_PREVIOUS, KeyEvent.KEYCODE_MEDIA_REWIND -> back()
+            KeyEvent.KEYCODE_MEDIA_PLAY -> play(c)
+            KeyEvent.KEYCODE_MEDIA_PAUSE, KeyEvent.KEYCODE_MEDIA_STOP -> pause()
+            else -> toggle(c)
+        }
+    }
+
+    // ---- what is heard, ten times a second
+
+    private val tick = object : Runnable {
+        override fun run() {
+            if (!playing) return
+            main.postDelayed(this, 100)
+            val d = drive ?: return
+            settle()
+            if (jump >= 0) return
+            val i = d.cueAt(position)
+            if (i == last) return
+            if (speed != 1f && i != replay) speed = 1f
+            for (k in (if (i > last && i - last < 4) last + 1 else i)..i) d.cues.getOrNull(k)?.let { count(d, it) }
+            last = i
+            show()
+        }
+    }
+
+    private fun count(d: KiriDrive, c: KiriDrive.Cue) {
+        if (c.key != null) {
+            KiriState.heard(c.key)
+            KiriState.addLight(10)
+        }
+        when (c.text) {
+            KiriDrive.JACKPOT -> KiriState.addLight(250)
+            KiriDrive.LANTERN -> KiriState.addLight(500)
+            KiriDrive.CAPSULE -> d.prize?.let { KiriState.won(it) }
+        }
+        if (d.cues.indexOf(c) % 12 == 11) KiriState.save()
+    }
+
+    private fun finished(d: KiriDrive) {
+        KiriState.finished(d)
+        last = -1
+        replay = -1
+        knew = null
+        speed = 1f
+        Log.i(ScouterService.TAG, "kiri: drive ${d.n} finished")
+        show()
+    }
+
+    private fun changed() {
+        if (Looper.myLooper() == Looper.getMainLooper()) onChange?.invoke() else main.post { onChange?.invoke() }
+    }
+
+    // ---- sounds: decoded a little ahead, dropped a little behind
+
+    private fun load(c: Context) {
+        val me = Thread.currentThread()
+        Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT)
+        try {
+            loading = true
+            changed()
+            val t0 = SystemClock.elapsedRealtime()
+            KiriBook.load(c)
+            for (s in KiriBook.loops.values) if (s.name !in loops) loops[s.name] = decode(c, s, false)
+            KiriBook.sfx["fire"]?.let { if (it.file !in pcm) pcm[it.file] = decode(c, it, false) }
+            if (drive == null) {
+                val d = KiriDrive(KiriState.drives + 1)
+                drive = d
+                Log.i(ScouterService.TAG, "kiri: drive ${d.n} \"${d.title}\", ${d.cues.size} lines, ${d.seconds.toInt()} s, ${d.missing} missing, " +
+                    "ready in ${SystemClock.elapsedRealtime() - t0} ms")
+            }
+            loading = false
+            main.post { show() }
+            while (loader === me) {
+                val d = drive ?: break
+                // The next drive, once this one's last lines run: it knows what was heard and won in this one.
+                if (next == null && pos > ((d.seconds - 8) * RATE).toLong()) next = KiriDrive(d.n + 1)
+                if (!fetch(c, d)) synchronized(wakeLoader) { wakeLoader.wait(200) }
+            }
+        } catch (_: InterruptedException) {
+        } catch (e: Throwable) {
+            Log.e(ScouterService.TAG, "kiri: loading failed", e)
+            problem = "The sounds could not be read: ${e.message}"
+            main.post { pause() }
+        } finally {
+            loading = false
+            if (loader === me) loader = null
+            changed()
+        }
+    }
+
+    // The nearest sound that is not there yet. False: all there (and the far ones dropped).
+    private fun fetch(c: Context, d: KiriDrive): Boolean {
+        val at = jump.let { if (it >= 0) it else pos }
+        val keep = HashSet<String>()
+        KiriBook.sfx["fire"]?.let { keep += it.file }
+        var want: KiriDrive.Event? = null
+        for (e in d.events) {
+            if (e.from > at + AHEAD) break
+            if (e.to < at - BEHIND) continue
+            keep += e.sound.file
+            if (want == null && e.to >= at && e.sound.file !in pcm) want = e
+        }
+        if (want == null) want = d.events.firstOrNull { it.to >= at - BEHIND && it.to < at && it.sound.file !in pcm }
+        next?.let { n ->
+            for (e in n.events) {
+                if (e.from > AHEAD) break
+                keep += e.sound.file
+                if (want == null && e.sound.file !in pcm) want = e
+            }
+        }
+        val e = want
+        if (e == null) {
+            pcm.keys.retainAll(keep)
+            return false
+        }
+        pcm[e.sound.file] = try {
+            decode(c, e.sound, e.voice)
+        } catch (x: Exception) { // one line lost is better than a show that stops
+            Log.w(ScouterService.TAG, "kiri: ${e.sound.name} cannot be decoded: ${x.message}")
+            Pcm(ShortArray(0), 1, null)
+        }
+        return true
+    }
+
+    private fun decode(c: Context, s: KiriSound, voice: Boolean): Pcm {
+        val ex = MediaExtractor()
+        var codec: MediaCodec? = null
+        try {
+            c.assets.openFd("kiri/${s.file}").use { ex.setDataSource(it.fileDescriptor, it.startOffset, it.length) }
+            val format = ex.getTrackFormat(0)
+            ex.selectTrack(0)
+            val dec = MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME)!!)
+            codec = dec
+            dec.configure(format, null, null, 0)
+            dec.start()
+            var channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+            var out = ShortArray(((s.seconds + 0.3) * RATE).toInt() * channels)
+            var n = 0
+            val info = MediaCodec.BufferInfo()
+            var fed = false
+            var idle = 0
+            while (true) {
+                if (!fed) {
+                    val i = dec.dequeueInputBuffer(5000)
+                    if (i >= 0) {
+                        val size = ex.readSampleData(dec.getInputBuffer(i)!!, 0)
+                        if (size < 0) {
+                            dec.queueInputBuffer(i, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            fed = true
+                        } else {
+                            dec.queueInputBuffer(i, 0, size, ex.sampleTime, 0)
+                            ex.advance()
+                        }
+                    }
+                }
+                val o = dec.dequeueOutputBuffer(info, 5000)
+                if (o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    channels = dec.outputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                } else if (o >= 0) {
+                    idle = 0
+                    val b = dec.getOutputBuffer(o)!!
+                    b.position(info.offset).limit(info.offset + info.size)
+                    val sb = b.order(ByteOrder.nativeOrder()).asShortBuffer()
+                    val k = sb.remaining()
+                    if (n + k > out.size) out = out.copyOf(max(n + k, out.size * 3 / 2))
+                    sb.get(out, n, k)
+                    n += k
+                    dec.releaseOutputBuffer(o, false)
+                    if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
+                } else if (++idle > 400) error("the decoder does not answer")
+            }
+            val x = out.copyOf(n)
+            return Pcm(x, channels, if (voice) loudness(x, channels, s.gain) else null)
+        } finally {
+            runCatching { codec?.stop() }
+            codec?.release()
+            ex.release()
+        }
+    }
+
+    // The loudness (RMS over 80 ms, smoothed over 120 ms) every 10 ms, from 60 ms before the sound to 60 ms after it.
+    private fun loudness(x: ShortArray, ch: Int, gain: Float): FloatArray {
+        val hops = x.size / ch / HOP + 1
+        val e = FloatArray(hops) { h ->
+            var sum = 0.0
+            var k = 0
+            var i = h * HOP * ch
+            while (i < min((h + 1) * HOP * ch, x.size)) {
+                val v = x[i] / 32768.0
+                sum += v * v
+                k++
+                i += 16 * ch
+            }
+            if (k == 0) 0f else (sum / k).toFloat()
+        }
+        val rms = FloatArray(hops) { h -> sqrt((max(h - 4, 0) until min(h + 4, hops)).sumOf { e[it].toDouble() } / 8).toFloat() * gain }
+        return FloatArray(hops + 12) { i -> (i - 12..i).sumOf { (rms.getOrNull(it) ?: 0f).toDouble() }.toFloat() / 13 }
+    }
+
+    // ---- the mix
+
+    private fun mix() {
+        val me = Thread.currentThread()
+        Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
+        val shape = AudioFormat.Builder().setSampleRate(RATE).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).build()
+        val least = AudioTrack.getMinBufferSize(RATE, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT)
+        var track: AudioTrack? = null
+        try {
+            val tr = AudioTrack.Builder().setAudioAttributes(attrs).setAudioFormat(shape).setTransferMode(AudioTrack.MODE_STREAM)
+                .setBufferSizeInBytes(max(least, RATE / 10 * 4)).build()
+            track = tr
+            val names = ArrayList<String>()
+            val bus = FloatArray(BLOCK * 2)
+            val out = ShortArray(BLOCK * 2)
+            var written = 0L
+            var pace = 1f
+            var rise = 0 // blocks of fading in left: 2, 1, 0
+            var open = 0 // events before this one are over for good (until a jump)
+            var of: KiriDrive? = null
+            tr.play()
+            while (mixer === me && playing) {
+                val d = drive
+                if (d == null || loading || loops.size < KiriBook.loops.size) {
+                    Thread.sleep(20)
+                    continue
+                }
+                if (names.isEmpty()) names += KiriBook.loops.keys
+                if (of !== d) {
+                    of = d
+                    open = 0
+                }
+                val to = jump
+                if (to < 0 && pos >= (d.seconds * RATE).toLong()) { // into the next drive, on the next sample
+                    val n = next
+                    if (n == null) {
+                        Thread.sleep(10)
+                        continue
+                    }
+                    drive = n
+                    next = null
+                    pos = 0
+                    floor = 0
+                    main.post { finished(d) }
+                    continue
+                }
+                if (to < 0 && !there(d, open, pos)) {
+                    Thread.sleep(5)
+                    rise = 2
+                    continue
+                }
+                val want = speed
+                if (want != pace) {
+                    pace = want
+                    runCatching { tr.playbackParams = PlaybackParams().setSpeed(want).setPitch(1f) }
+                }
+                if (to < 0 || there(d, open, pos)) {
+                    open = render(d, pos, open, names, bus)
+                    for (i in 0 until BLOCK) { // out on a jump, in after one
+                        val f = (if (to >= 0) 1f - i / BLOCK.toFloat() else 1f) * (if (rise > 0) ((2 - rise) * BLOCK + i) / (2f * BLOCK) else 1f)
+                        out[2 * i] = squash(bus[2 * i] * f)
+                        out[2 * i + 1] = squash(bus[2 * i + 1] * f)
+                    }
+                    if (rise > 0) rise--
+                    val k = tr.write(out, 0, out.size)
+                    if (k < 0) error("the sound output failed ($k)")
+                    written += BLOCK
+                    pos += BLOCK
+                }
+                if (to >= 0) {
+                    pos = to
+                    floor = to
+                    open = 0
+                    rise = 2
+                    if (jump == to) jump = -1
+                }
+                queued = max(written - (tr.playbackHeadPosition.toLong() and 0xffffffffL), 0L)
+            }
+            tr.pause()
+        } catch (_: InterruptedException) {
+        } catch (e: Throwable) {
+            Log.e(ScouterService.TAG, "kiri: the player stopped", e)
+            problem = "The sound stopped: ${e.message}"
+            main.post { pause() }
+        } finally {
+            track?.release()
+            // Paused: the jump to the line's start is taken here, as nothing mixes now.
+            val to = jump
+            if (to >= 0) {
+                pos = to
+                floor = to
+                if (jump == to) jump = -1
+            }
+            queued = 0
+            if (mixer === me) mixer = null
+            main.post { if (playing) startMixer() }
+        }
+    }
+
+    private fun there(d: KiriDrive, from: Int, at: Long): Boolean {
+        for (i in from until d.events.size) {
+            val e = d.events[i]
+            if (e.from >= at + BLOCK) break
+            if (e.to > at && e.sound.file !in pcm) return false
+        }
+        return true
+    }
+
+    // Beyond 0.7 the peaks are bent, not cut.
+    private fun squash(v: Float): Short {
+        val a = abs(v)
+        val y = if (a > 0.7f) 0.7f + 0.2f * tanh((a - 0.7f) / 0.2f) else a
+        return ((if (v < 0) -y else y) * 32767f).toInt().toShort()
+    }
+
+    // One block into [bus]; returns the first event that may still sound.
+    private fun render(d: KiriDrive, at: Long, from: Int, names: List<String>, bus: FloatArray): Int {
+        bus.fill(0f)
+        val t0 = at.toDouble() / RATE
+        val t1 = (at + BLOCK).toDouble() / RATE
+        // the voices' loudness now: the music bows to it
+        var first = from
+        var voice0 = 0f
+        var voice1 = 0f
+        for (i in from until d.events.size) {
+            val e = d.events[i]
+            if (e.from > at + BLOCK + 8 * HOP) break
+            if (e.to + 8 * HOP < at) {
+                if (i == first) first++
+                continue
+            }
+            val env = pcm[e.sound.file]?.env ?: continue
+            val h = ((at - e.from) / HOP).toInt() + 6
+            voice0 = max(voice0, (env.getOrNull(h) ?: 0f) * e.gain)
+            voice1 = max(voice1, (env.getOrNull(h + 1) ?: 0f) * e.gain)
+        }
+        val bow0 = 1f / (1f + 7f * voice0)
+        val bow1 = 1f / (1f + 7f * voice1)
+        val round = KiriBook.loopFrames
+        for (name in names) {
+            val p = loops[name] ?: continue
+            val g = (KiriBook.loops[name]?.gain ?: 1f) / 32768f
+            val a = d.layer(name, t0) * bow0 * g
+            val b = d.layer(name, t1) * bow1 * g
+            if (a > 0f || b > 0f) add(p, (at % round).toInt(), round, a, b, 0.5f, 0.5f, 0, bus)
+        }
+        val f0 = d.fire(t0)
+        val f1 = d.fire(t1)
+        if (f0 > 0f || f1 > 0f) KiriBook.sfx["fire"]?.let { s ->
+            val p = pcm[s.file]
+            if (p != null && p.frames > 0) add(p, (at % p.frames).toInt(), p.frames, f0 * bow0 * s.gain / 32768f, f1 * bow1 * s.gain / 32768f, 0.5f, 0.5f, 0, bus)
+        }
+        for (i in first until d.events.size) {
+            val e = d.events[i]
+            if (e.from >= at + BLOCK) break
+            val p = pcm[e.sound.file] ?: continue
+            val skip = (at - e.from).toInt()
+            if (skip >= p.frames) continue
+            val g = e.gain * e.sound.gain / 32768f
+            val angle = (e.pan + 1) * PI / 4
+            add(p, max(skip, 0), 0, g, g, cos(angle).toFloat(), sin(angle).toFloat(), max(-skip, 0), bus)
+        }
+        return first
+    }
+
+    // Adds a sound from frame [at] (round > 0: looping there), its loudness going from [a] to [b] over the block.
+    private fun add(p: Pcm, at: Int, round: Int, a: Float, b: Float, left: Float, right: Float, start: Int, bus: FloatArray) {
+        val x = p.x
+        val stereo = p.channels == 2
+        val l = if (stereo) 1f else left * 1.414f
+        val r = if (stereo) 1f else right * 1.414f
+        var k = at
+        for (i in start until BLOCK) {
+            if (round > 0 && k >= round) k -= round
+            if (k >= p.frames) {
+                if (round > 0) {
+                    k++
+                    continue
+                }
+                break
+            }
+            val g = a + (b - a) * i / BLOCK
+            if (stereo) {
+                bus[2 * i] += x[2 * k] * g
+                bus[2 * i + 1] += x[2 * k + 1] * g
+            } else {
+                val v = x[k] * g
+                bus[2 * i] += v * l
+                bus[2 * i + 1] += v * r
+            }
+            k++
+        }
+    }
+
+    // ---- Android: the sound's focus, the media session, the headphones pulled out
+
+    private val attrs = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()
+
+    private fun takeFocus(c: Context): Boolean {
+        if (focus != null) return true
+        val f = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN).setAudioAttributes(attrs)
+            .setWillPauseWhenDucked(true)
+            .setOnAudioFocusChangeListener({ change ->
+                when (change) {
+                    AudioManager.AUDIOFOCUS_LOSS -> {
+                        resume = false
+                        pause()
+                        dropFocus()
+                    }
+                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> if (playing) pause(again = true)
+                    AudioManager.AUDIOFOCUS_GAIN -> if (resume) app?.let { play(it) }
+                }
+            }, main).build()
+        if (c.getSystemService(AudioManager::class.java).requestAudioFocus(f) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return false
+        focus = f
+        return true
+    }
+
+    private fun dropFocus() {
+        val f = focus ?: return
+        focus = null
+        app?.getSystemService(AudioManager::class.java)?.abandonAudioFocusRequest(f)
+    }
+
+    fun token(): MediaSession.Token? = session?.sessionToken
+
+    private fun openSession(c: Context) {
+        if (session != null) return
+        val s = MediaSession(c, "Radio Kiri")
+        s.setCallback(object : MediaSession.Callback() {
+            override fun onMediaButtonEvent(intent: Intent): Boolean {
+                val e: KeyEvent = (if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
+                else @Suppress("DEPRECATION") intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT)) ?: return false
+                if (e.action == KeyEvent.ACTION_DOWN && e.repeatCount == 0) press(e.keyCode)
+                return true
+            }
+
+            override fun onSkipToNext() = press(KeyEvent.KEYCODE_MEDIA_NEXT)
+            override fun onSkipToPrevious() = press(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+            override fun onPlay() = press(KeyEvent.KEYCODE_MEDIA_PLAY)
+            override fun onPause() = press(KeyEvent.KEYCODE_MEDIA_PAUSE)
+            override fun onStop() = press(KeyEvent.KEYCODE_MEDIA_STOP)
+        }, main)
+        s.isActive = true
+        session = s
+    }
+
+    // The car's and the lock screen's now-playing card, and the page.
+    private fun show() {
+        val s = session
+        if (s != null) {
+            val d = drive
+            s.setMetadata(MediaMetadata.Builder()
+                .putString(MediaMetadata.METADATA_KEY_TITLE, d?.title ?: "Radio Kiri")
+                .putString(MediaMetadata.METADATA_KEY_ARTIST, "Radio Kiri")
+                .putString(MediaMetadata.METADATA_KEY_ALBUM, if (d != null) "Drive ${d.n}" else "")
+                .putLong(MediaMetadata.METADATA_KEY_DURATION, ((d?.seconds ?: 0.0) * 1000).toLong()).build())
+            s.setPlaybackState(PlaybackState.Builder()
+                .setActions(PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE or
+                    PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS)
+                .setState(if (playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED, (now() * 1000).toLong(), if (playing) speed else 0f).build())
+        }
+        changed()
+    }
+}
+
+// Keeps Radio Kiri playing with the screen off; its notification is the player.
+class KiriService : Service() {
+    companion object {
+        private const val CHANNEL = "kiri"
+        private const val NOTE = 61
+    }
+
+    // Headphones pulled out, or the car gone: quiet, not out loud.
+    private val noisy = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) = KiriPlayer.pause()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        registerReceiver(noisy, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel(CHANNEL, "Radio Kiri", NotificationManager.IMPORTANCE_LOW))
+        val open = PendingIntent.getActivity(this, 0, Intent(this, KiriActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        val style = Notification.MediaStyle()
+        KiriPlayer.token()?.let { style.setMediaSession(it) }
+        val note = Notification.Builder(this, CHANNEL).setSmallIcon(Icon.createWithResource(this, R.drawable.ic_kiri_note)).setContentTitle("Radio Kiri")
+            .setContentText("Polite Japanese, by ear").setContentIntent(open).setStyle(style).setOngoing(true).build()
+        try {
+            startForeground(NOTE, note, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+        } catch (e: Exception) {
+            Log.w(ScouterService.TAG, "kiri: Android did not let the player's service start: ${e.message}")
+            stopSelf()
+        }
+        return START_NOT_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (!KiriPlayer.playing) KiriPlayer.stop()
+    }
+
+    override fun onDestroy() {
+        runCatching { unregisterReceiver(noisy) }
+        super.onDestroy()
+    }
+}

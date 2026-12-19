@@ -444,6 +444,7 @@ class MainActivity : Activity() {
         val apps = listOf(listenApp, RoundAction(this, "chat", "Ask") { selectTab(ASK_TAB) },
             RoundAction(this, "headphones", "Podcasts") { startActivity(Intent(this, PodcastActivity::class.java)) }, carApp,
             RoundAction(this, "bolt", "Learn") { startActivity(Intent(this, LearnActivity::class.java)) },
+            RoundAction(this, "lantern", "Kiri") { startActivity(Intent(this, KiriActivity::class.java)) },
             RoundAction(this, "captions", "Captions") {
                 if (!ScouterService.running) android.widget.Toast.makeText(this, "Start Vox first", android.widget.Toast.LENGTH_SHORT).show()
                 else ScouterService.send(this, ScouterService.ACTION_PANEL, "do" to "captions")

@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Daifuku, the inn's cat, who explains (Radio Kiri). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="112dp" android:height="112dp" android:viewportWidth="112" android:viewportHeight="112">
+    <path android:fillColor="#FFDDE0EE" android:pathData="M92,96 C112,92 116,72 106,62 C118,66 124,84 112,98 C106,106 96,106 92,104 Z" />
+    <path android:pathData="M20,104 C12,70 26,46 56,46 C86,46 100,70 92,104 C84,112 28,112 20,104 Z">
+        <aapt:attr name="android:fillColor"><gradient android:type="linear" android:startX="0" android:startY="46" android:endX="0" android:endY="110"><item android:offset="0.000" android:color="#FFFFFFFF" /><item android:offset="1.000" android:color="#FFD9DCEC" /></gradient></aapt:attr>
+    </path>
+    <path android:fillColor="#FFFFFFFF" android:pathData="M24,32 L22,6 C32,8 40,14 44,22 Z" />
+    <path android:fillColor="#FF23213F" android:pathData="M88,32 L90,6 C80,8 72,14 68,22 Z" />
+    <path android:fillColor="#FFFFB3A7" android:pathData="M27,26 L26,12 C32,14 36,18 39,22 Z" />
+    <path android:fillColor="#FFFF8F86" android:pathData="M85,26 L86,12 C80,14 76,18 73,22 Z" />
+    <path android:fillColor="#FFFFFFFF" android:pathData="M56,16 C82,16 94,30 93,46 C92,64 76,72 56,72 C36,72 20,64 19,46 C18,30 30,16 56,16 Z" />
+    <path android:fillColor="#FF23213F" android:pathData="M66,17 C84,20 94,32 93,46 C84,44 72,34 66,17 Z" />
+    <path android:pathData="M30,46 A8,9 0 1 1 46,46 A8,9 0 1 1 30,46 Z">
+        <aapt:attr name="android:fillColor"><gradient android:type="radial" android:centerX="38" android:centerY="46" android:gradientRadius="9"><item android:offset="0.000" android:color="#FFFFF3B0" /><item android:offset="0.500" android:color="#FFFFC23D" /><item android:offset="1.000" android:color="#FFE98A12" /></gradient></aapt:attr>
+    </path>
+    <path android:pathData="M66,46 A8,9 0 1 1 82,46 A8,9 0 1 1 66,46 Z">
+        <aapt:attr name="android:fillColor"><gradient android:type="radial" android:centerX="74" android:centerY="46" android:gradientRadius="9"><item android:offset="0.000" android:color="#FFFFF3B0" /><item android:offset="0.500" android:color="#FFFFC23D" /><item android:offset="1.000" android:color="#FFE98A12" /></gradient></aapt:attr>
+    </path>
+    <path android:fillColor="#FF14122B" android:pathData="M36.6,46 A2.4,6.5 0 1 1 41.4,46 A2.4,6.5 0 1 1 36.6,46 Z" />
+    <path android:fillColor="#FF14122B" android:pathData="M70.6,46 A2.4,6.5 0 1 1 75.4,46 A2.4,6.5 0 1 1 70.6,46 Z" />
+    <path android:fillColor="#FFFFFFFF" android:pathData="M39,42 A2,2 0 1 1 43,42 A2,2 0 1 1 39,42 Z" />
+    <path android:fillColor="#FFFFFFFF" android:pathData="M74,42 A2,2 0 1 1 78,42 A2,2 0 1 1 74,42 Z" />
+    <path android:fillColor="#FFFF8F86" android:pathData="M53,54 L59,54 L56,57.5 Z" />
+    <path android:strokeColor="#FF14122B" android:strokeWidth="1.6" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M56,57.5 C55,62 49,63 47,59 M56,57.5 C57,62 63,63 65,59" />
+    <path android:strokeColor="#FF9AA0C0" android:strokeWidth="1.2" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M28,56 L12,53 M28,60 L13,62 M84,56 L100,53 M84,60 L99,62" />
+    <path android:fillColor="#FFD8412F" android:pathData="M30,70 C44,78 68,78 82,70 L82,75 C68,83 44,83 30,75 Z" />
+    <path android:fillColor="#FFF2B84B" android:pathData="M50.5,81 A5.5,5.5 0 1 1 61.5,81 A5.5,5.5 0 1 1 50.5,81 Z" />
+    <path android:fillColor="#FF14122B" android:pathData="M54.6,83 A1.4,1.4 0 1 1 57.4,83 A1.4,1.4 0 1 1 54.6,83 Z" />
+    <path android:fillColor="#FFFFFFFF" android:pathData="M33,106 A9,5 0 1 1 51,106 A9,5 0 1 1 33,106 Z" />
+    <path android:fillColor="#FFFFFFFF" android:pathData="M61,106 A9,5 0 1 1 79,106 A9,5 0 1 1 61,106 Z" />
+</vector>

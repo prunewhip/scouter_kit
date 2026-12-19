@@ -1266,6 +1266,7 @@ class CarMode(private val context: Context, private val host: CarHost) {
 
     private fun key(code: Int, down: Boolean) {
         if (!down) return
+        if (KiriPlayer.key(code)) return // Radio Kiri plays: the wheel is its own
         val now = SystemClock.uptimeMillis()
         // A car that sends a press twice (key and action, or a bounce): one.
         if (code == lastKeyCode && now - lastKey < 600) return

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Radio Kiri's notification icon: a lantern. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FFFFFFFF" android:pathData="M9,5 H15 V3 H9 Z M9,5 C5.5,8 5.5,15 9,18 H15 C18.5,15 18.5,8 15,5 Z M9.5,19 H14.5 V21 H9.5 Z" />
+</vector>

@@ -40,6 +40,19 @@ for o in tv podcasts; do # Settings' first two rows
   shot "15-$o" 3
   adb shell input keyevent KEYCODE_BACK
 done
+# Radio Kiri: a drive started, Back, Next, the rest of its page, then paused.
+adb shell am start -W -n "$PKG/scouterkit.ssh.KiriActivity" --ez play true > /dev/null
+shot 16-kiri-a 15
+adb shell input keyevent KEYCODE_MEDIA_PREVIOUS
+sleep 3
+adb shell input keyevent KEYCODE_MEDIA_NEXT
+adb shell input keyevent KEYCODE_MEDIA_NEXT
+shot 16-kiri-b 12
+adb shell input keyevent KEYCODE_MEDIA_PAUSE
+scroll
+shot 16-kiri-c 2
+scroll
+shot 16-kiri-d 1
 open_ --es open settings
 shot 20-settings-a 3
 scroll
