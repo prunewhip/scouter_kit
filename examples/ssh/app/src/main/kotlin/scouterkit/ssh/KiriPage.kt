@@ -1,0 +1,692 @@
+package scouterkit.ssh
+
+import android.app.Activity
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RadialGradient
+import android.graphics.Shader
+import android.graphics.Typeface
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
+import android.text.TextUtils
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import java.util.Locale
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sin
+
+// Radio Kiri's page: Vox's Japanese tab, and all of the app under its own icon. A world of its own next to Vox's dark
+// cards: the inn at night, one big lantern to press, and a paper note that always says the one thing to do now.
+// Around the lantern sit the same buttons as on the steering wheel, so pressing one here teaches the other. The rest
+// (how to play, the words, the prizes, the sound) is on sheets of paper that slide over the night.
+class KiriPage(private val a: Activity) {
+    companion object {
+        const val NIGHT = 0xFF0B0C24.toInt()
+        const val GROUND = 0xFF100E28.toInt()
+        const val LAMP = 0xFFFFB347.toInt()
+        const val PAPER = 0xFFF8F0DF.toInt()
+        const val RED = 0xFFC8402F.toInt() // a seal's
+        const val INK = 0xFF1C1A3A.toInt()
+        const val SOFT = 0xFF5C5674.toInt() // small print on paper
+        const val DUSK = 0xFF2A2659.toInt()
+        const val EDGE = 0xFF5A55A0.toInt()
+        const val FAINT = 0xFFE2D3B4.toInt() // lines on paper
+        private const val MIST = 0xFFB7B4DE.toInt()
+        private const val GLOW = 0xFFFFC14D.toInt()
+        const val LANTERNS = 108
+        private val TIERS = mapOf("N" to 0xFF8C8778.toInt(), "R" to 0xFF2F7DB8.toInt(), "SR" to 0xFF8A4FBF.toInt(), "SSR" to 0xFFC28A12.toInt(), "UR" to RED)
+        private val LEVELS = listOf(Triple("calm", "Calm", "Soft coins"), Triple("arcade", "Arcade", "Bright and busy"), Triple("pachinko", "Pachinko", "Everything rings"))
+        val SERIF: Typeface = Typeface.create(Typeface.SERIF, 700, false)
+        val SERIF_PLAIN: Typeface = Typeface.create(Typeface.SERIF, 400, false)
+    }
+
+    val view = FrameLayout(a)
+    private val stage = KiriStage(a)
+    private val column = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL; clipChildren = false } // the note's tail
+    private val count = word("", 14f, 0xFFFFE9B8.toInt(), SERIF)
+    private val note = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER }
+    private val paper = KiriNote(PAPER, a.dp(22).toFloat(), a.dp(16).toFloat())
+    private val head = word("", 15.5f, RED, SERIF)
+    private val big = word("", 25f, INK, SERIF)
+    private val mid = word("", 16f, INK, SERIF_PLAIN)
+    private val small = word("", 15.5f, SOFT, SERIF_PLAIN)
+    private val bar = KiriBar(a, LAMP, DUSK)
+    private val episode = word("", 13f, MIST, Ui.REGULAR)
+    private val lantern = KiriLantern(a)
+    private val goLabel = word("Start", 16f, PAPER, SERIF)
+    private var sheet: View? = null
+    private var bottom = 0
+    private var visible = false
+
+    private val tick = object : Runnable {
+        override fun run() {
+            paint()
+            view.postDelayed(this, 500)
+        }
+    }
+
+    init {
+        KiriPlayer.prepare(a)
+        view.setBackgroundColor(GROUND)
+        view.addView(stage, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        build()
+        view.addView(column, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        if (!KiriBook.ready) Thread { // the words and the prizes are in the book
+            runCatching { KiriBook.load(a.applicationContext) }.onFailure { android.util.Log.e(ScouterService.TAG, "kiri: the book cannot be read", it) }
+            a.runOnUiThread { if (!a.isDestroyed) paint() }
+        }.start()
+        room(0)
+    }
+
+    // Space kept free at the bottom (Vox's tab bar).
+    fun room(px: Int) {
+        bottom = px
+        column.setPadding(a.dp(16), a.dp(12), a.dp(16), px + a.dp(10))
+    }
+
+    fun show() {
+        if (visible) return
+        visible = true
+        KiriPlayer.onChange = { paint() }
+        view.post(tick)
+        if (!KiriState.told) { // the very first time: the rules, then straight into the first drive
+            KiriState.told = true
+            view.post { if (sheet == null) how() }
+        }
+    }
+
+    fun hide() {
+        if (!visible) return
+        visible = false
+        view.removeCallbacks(tick)
+        stage.live = false
+        lantern.live = false
+        KiriPlayer.onChange = null
+    }
+
+    // Closes an open sheet; false when there was none.
+    fun back(): Boolean {
+        val s = sheet ?: return false
+        sheet = null
+        val panel = s.findViewWithTag<View>("panel")
+        s.animate().alpha(0f).setDuration(180).start()
+        panel.animate().translationY(panel.height.toFloat()).setDuration(200).withEndAction { view.removeView(s) }.start()
+        return true
+    }
+
+    // ---- small pieces
+
+    private fun word(value: String, size: Float, color: Int, face: Typeface, center: Boolean = true) = TextView(a).apply {
+        text = value
+        textSize = size
+        setTextColor(color)
+        typeface = face
+        if (center) gravity = Gravity.CENTER
+    }
+
+    private fun wide(h: Int = ViewGroup.LayoutParams.WRAP_CONTENT, top: Int = 0) = lp(h = h).apply { topMargin = a.dp(top) }
+    private fun wrap() = lp(ViewGroup.LayoutParams.WRAP_CONTENT)
+
+    private fun pill(label: String, fill: Int, ink: Int, edge: Int = 0, size: Float = 15f, onClick: () -> Unit) = word(label, size, ink, SERIF).apply {
+        val r = a.dp(100).toFloat()
+        background = ripple(rounded(fill, r, if (edge != 0) a.dp(1) else 0, edge), r)
+        setPadding(a.dp(16), a.dp(9), a.dp(16), a.dp(9))
+        maxLines = 1
+        setOnClickListener {
+            it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            onClick()
+        }
+        pressable(0.96f)
+    }
+
+    // ---- the night
+
+    private fun build() {
+        val top = LinearLayout(a).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        top.addView(count.apply {
+            background = rounded(0xB80B0C24.toInt(), a.dp(100).toFloat())
+            setPadding(a.dp(14), a.dp(9), a.dp(16), a.dp(9))
+        }, wrap())
+        top.addView(View(a), lp(0, 1, 1f))
+        top.addView(pill("How to play", PAPER, INK) { how() }, wrap())
+        column.addView(top)
+        column.addView(View(a), lp(h = 0, weight = 1f)) // Ren, Daifuku and the inn show here (the stage behind)
+
+        note.background = paper
+        note.setPadding(a.dp(14), a.dp(6), a.dp(14), a.dp(8))
+        big.maxLines = 1
+        big.setAutoSizeTextTypeUniformWithConfiguration(15, 25, 1, TypedValue.COMPLEX_UNIT_SP)
+        mid.textLocale = Locale.JAPANESE
+        small.maxLines = 2
+        small.ellipsize = TextUtils.TruncateAt.END
+        note.addView(head)
+        note.addView(big, lp(h = a.dp(38)))
+        note.addView(mid)
+        note.addView(small)
+        note.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ -> stage.foot = v.top }
+        column.addView(note, wide(a.dp(134)))
+
+        column.addView(bar, wide(a.dp(6), 12))
+        episode.maxLines = 1
+        episode.ellipsize = TextUtils.TruncateAt.END
+        column.addView(episode, wide(top = 5))
+
+        val keys = LinearLayout(a).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        keys.addView(key(KiriKey(a, false), word("Say it again", 15f, PAPER, SERIF), 66) { KiriPlayer.back() }, lp(0, weight = 1f))
+        keys.addView(key(lantern, goLabel, 112) { start() }, lp(0, weight = 1.1f))
+        keys.addView(key(KiriKey(a, true), word("Skip", 15f, PAPER, SERIF), 66) { KiriPlayer.skip() }, lp(0, weight = 1f))
+        column.addView(keys, wide(top = 4))
+        column.addView(word("Your steering wheel has these same buttons", 13f, MIST, Ui.REGULAR), wide(top = 4))
+
+        val links = LinearLayout(a).apply { orientation = LinearLayout.HORIZONTAL }
+        for ((i, x) in listOf<Pair<String, () -> Unit>>("My words" to { words() }, "Prizes" to { prizes() }, "Sound" to { sound() }).withIndex())
+            links.addView(pill(x.first, 0x402A2659, PAPER, EDGE) { x.second() }.apply { setPadding(a.dp(4), a.dp(10), a.dp(4), a.dp(10)) },
+                lp(0, weight = 1f).apply { if (i > 0) leftMargin = a.dp(8) })
+        column.addView(links, wide(top = 10))
+    }
+
+    private fun key(face: View, label: TextView, size: Int, onClick: () -> Unit) = LinearLayout(a).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER
+        addView(face, lp(a.dp(size), a.dp(size)))
+        addView(label, wide(top = if (size > 100) 0 else 5))
+        contentDescription = label.text
+        setOnClickListener {
+            it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            onClick()
+        }
+        pressable(0.94f)
+    }
+
+    private fun start() = KiriPlayer.toggle(a)
+
+    private fun say(t: TextView, s: String) {
+        if (t.text.toString() != s) t.text = s
+        val v = if (s.isEmpty()) View.GONE else View.VISIBLE
+        if (t.visibility != v) t.visibility = v
+    }
+
+    // ---- what the note says: always the one thing to do now
+
+    private class Says(val head: String, val big: String, val mid: String = "", val small: String = "", val turn: Boolean = false)
+
+    private fun says(d: KiriDrive?, on: Boolean): Says {
+        KiriPlayer.problem?.let { if (!on) return Says("Something went wrong", "Tap the lantern", small = it) }
+        if (on && (KiriPlayer.loading || d == null)) return Says("One second", "Lighting the lanterns")
+        if (!on) return when {
+            d != null -> Says("Paused", "Tap the lantern", small = "It goes on from the line you were at.")
+            KiriState.drives == 0 -> Says("Welcome to the inn", "Tap the lantern", small = "Then just listen. I explain everything.")
+            else -> Says("Drive ${KiriState.drives + 1} is ready", "Tap the lantern", small = if (KiriBook.ready) KiriDrive.titleOf(KiriState.drives + 1) else "")
+        }
+        if (d == null) return Says("Listen", "")
+        val i = d.cueAt(KiriPlayer.position)
+        val c = d.cues[i]
+        if (c.mode == KiriDrive.LISTEN) when (c.text) {
+            KiriDrive.REELS -> return Says("The lucky reels are spinning", "Good luck!")
+            in KiriBook.reels -> return Says("The lucky reels are spinning", KiriBook.reels.getValue(c.text), c.text)
+            KiriDrive.JACKPOT -> return Says("Jackpot!", "+250 points")
+            KiriDrive.LANTERN -> return Says("A new lantern lights up", "+500 points")
+            KiriDrive.CAPSULE -> return Says("You won a capsule", d.prize ?: "What is inside?")
+        }
+        val head = when (c.mode) {
+            KiriDrive.TURN -> "Your turn! Say it out loud"
+            KiriDrive.ALONG -> "Say it with Ren"
+            KiriDrive.QUIZ -> "Quick! What do you say?"
+            else -> "Listen"
+        }
+        val turn = c.mode != KiriDrive.LISTEN
+        if (c.mode == KiriDrive.QUIZ) return Says(head, c.text, turn = true)
+        if (c.text == KiriDrive.BELL) return Says("That is the bell", "Your turn!", small = "When you hear it, say it out loud.", turn = true)
+        // the phrase of the moment stays up while the others talk about it
+        val key = c.show ?: if (turn) null else (i downTo max(i - 6, 0)).firstNotNullOfOrNull { d.cues[it].show }
+        val p = key?.let { KiriBook.phrases[it] }
+        if (p == null || !KiriState.words) return Says(head, if (turn) "Say it!" else "Ears on the road", turn = turn)
+        return Says(head, p.romaji, p.ja.trimEnd('。'), p.en, turn)
+    }
+
+    private fun paint() {
+        val d = KiriPlayer.drive
+        val on = KiriPlayer.playing
+        val live = visible && on && !KiriPlayer.loading
+        stage.live = live
+        stage.lit = KiriState.episodes
+        lantern.live = live
+        lantern.on = on
+        val c = if (on) KiriPlayer.cue else null
+        stage.who = c?.who ?: ""
+        say(goLabel, if (on) "Pause" else if (d == null) "Start" else "Keep going")
+        say(count, "${KiriState.episodes} of $LANTERNS lanterns")
+        bar.fraction = if (d == null) 0f else (KiriPlayer.position / d.seconds).toFloat()
+        say(episode, d?.title ?: "Polite Japanese for the road")
+        val s = says(d, on)
+        paper.color = if (s.turn) GLOW else PAPER
+        head.setTextColor(if (s.turn) INK else RED)
+        small.setTextColor(if (s.turn) INK else SOFT)
+        say(head, s.head)
+        say(big, s.big)
+        say(mid, s.mid)
+        say(small, s.small)
+    }
+
+    // ---- the sheets of paper
+
+    private fun open(title: String, fill: LinearLayout.() -> Unit) {
+        val before = sheet?.findViewWithTag<ScrollView>("panel")?.scrollY // the same sheet drawn again: it stays where it was
+        sheet?.let { view.removeView(it) }
+        val cover = FrameLayout(a).apply {
+            setBackgroundColor(0xB30B0C24.toInt())
+            setOnClickListener { back() }
+        }
+        val inside = LinearLayout(a).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(a.dp(24), a.dp(20), a.dp(24), a.dp(24) + bottom)
+        }
+        val top = LinearLayout(a).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        top.addView(word(title, 28f, INK, SERIF, false), lp(0, weight = 1f))
+        top.addView(pill("Close", 0, RED, RED) { back() }, wrap())
+        inside.addView(top)
+        inside.fill()
+        val r = a.dp(28).toFloat()
+        val panel = ScrollView(a).apply {
+            tag = "panel"
+            background = GradientDrawable().apply {
+                setColor(PAPER)
+                cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+            }
+            isClickable = true // a tap on the paper does not close it
+            addView(inside)
+        }
+        cover.addView(panel, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM).apply { topMargin = a.dp(56) })
+        view.addView(cover, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        sheet = cover
+        if (before != null) {
+            panel.post { panel.scrollTo(0, before) }
+            return
+        }
+        cover.alpha = 0f
+        cover.animate().alpha(1f).setDuration(160).start()
+        panel.translationY = a.dp(320).toFloat()
+        panel.animate().translationY(0f).setDuration(260).setInterpolator(android.view.animation.DecelerateInterpolator(1.8f)).start()
+    }
+
+    private fun how(): Unit = open("How to play") {
+        val steps = listOf("Tap the lantern" to "The show starts. Put the phone away.", "Just listen" to "The cat talks English, Ren talks Japanese.",
+            "Hear the bell? Your turn" to "Say it out loud. Nobody grades you.", "Missed it? Press Back" to "On your steering wheel. Ren says it again. Next skips ahead.")
+        for ((i, s) in steps.withIndex()) {
+            val row = LinearLayout(a).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            row.addView(word("${i + 1}", 24f, PAPER, SERIF).apply { background = rounded(RED, a.dp(25).toFloat()) }, lp(a.dp(50), a.dp(50)))
+            val t = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL; setPadding(a.dp(16), 0, 0, 0) }
+            t.addView(word(s.first, 19f, INK, SERIF, false))
+            t.addView(word(s.second, 15f, SOFT, Ui.REGULAR, false))
+            if (i == 2) t.addView(pill("Hear the bell", 0, RED, RED) { KiriPlayer.sample(a, KiriBook.sfx["cue"]) }, wrap().apply { topMargin = a.dp(8) })
+            row.addView(t, lp(0, weight = 1f))
+            addView(row, wide(top = 20))
+        }
+        val first = KiriState.drives == 0 && KiriPlayer.drive == null
+        addView(pill(if (KiriPlayer.playing) "Got it" else if (first) "Start my first drive" else "Start driving", RED, PAPER, size = 21f) {
+            back()
+            KiriPlayer.play(a)
+        }.apply { setPadding(a.dp(12), a.dp(18), a.dp(12), a.dp(18)) }, wide(top = 28))
+    }
+
+    // A phrase is learned over the days it is heard on: a red stamp for each, five and it is yours.
+    private fun words(): Unit = open("My words") {
+        val full = max(KiriBook.gaps.size, 1)
+        val met = KiriBook.phrases.values.filter { KiriState.phrase(it.key) != null }
+        val left = KiriBook.phrases.size - met.size
+        addView(word(if (met.isEmpty()) "Your first two phrases are in the first drive." else "One stamp for each day you hear it. Five stamps and it's yours. Tap one to hear it.", 15f, SOFT, Ui.REGULAR, false), wide(top = 8))
+        for (p in met) {
+            val s = KiriState.phrase(p.key) ?: continue
+            addView(LinearLayout(a).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(0, a.dp(14), 0, a.dp(14))
+                addView(word(p.romaji, 20f, INK, SERIF, false))
+                addView(word(p.ja.trimEnd('。'), 16f, INK, SERIF_PLAIN, false).apply { textLocale = Locale.JAPANESE })
+                addView(word(p.en, 15f, SOFT, Ui.REGULAR, false))
+                addView(KiriStamps(a, full, min(s.days.size, full)), lp(h = a.dp(26)).apply { topMargin = a.dp(8) })
+                addView(word(if (s.days.size >= full) "Yours. Heard ${s.times} times." else "Heard ${s.times} times", 13f, SOFT, Ui.REGULAR, false), wide(top = 4))
+                setOnClickListener { KiriPlayer.sample(a, KiriBook.said["ren${KiriState.voice}|1.0|${p.ja}"]) }
+                pressable(0.98f)
+            })
+            addView(View(a).apply { setBackgroundColor(FAINT) }, lp(h = a.dp(1)))
+        }
+        if (left > 0 && met.isNotEmpty()) addView(word("$left more on the road ahead", 15f, SOFT, Ui.REGULAR, false), wide(top = 16))
+    }
+
+    private fun prizes(): Unit = open("Prizes") {
+        val have = KiriState.prizes
+        addView(word("${have.size} of ${KiriBook.capsules.size} found, ${"%,d".format(KiriState.light)} points. Each drive ends with a capsule.", 15f, SOFT, Ui.REGULAR, false), wide(top = 8))
+        for (c in KiriBook.capsules) {
+            val got = c.name in have
+            val row = LinearLayout(a).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            row.addView(word(c.tier, 13f, if (got) PAPER else SOFT, Ui.BLACK).apply {
+                background = rounded(if (got) TIERS[c.tier] ?: SOFT else FAINT, a.dp(10).toFloat())
+                setPadding(0, a.dp(6), 0, a.dp(6))
+            }, lp(a.dp(50)))
+            row.addView(word(if (got) c.name else "Not found yet", 18f, if (got) INK else 0xFFA79C84.toInt(), if (got) SERIF else SERIF_PLAIN, false), lp(0, weight = 1f).apply { leftMargin = a.dp(14) })
+            addView(row, wide(top = 14))
+        }
+    }
+
+    private fun sound(): Unit = open("Sound") {
+        fun section(label: String, top: Int) = addView(word(label, 19f, INK, SERIF, false), wide(top = top))
+        fun choice(name: String, about: String, on: Boolean, pick: () -> Unit) = addView(LinearLayout(a).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            val r = a.dp(16).toFloat()
+            background = ripple(rounded(if (on) INK else 0, r, a.dp(1), if (on) INK else FAINT), r)
+            setPadding(a.dp(16), a.dp(13), a.dp(16), a.dp(13))
+            addView(word(name, 17f, if (on) PAPER else INK, SERIF, false), lp(0, weight = 1f))
+            addView(word(about, 14f, if (on) FAINT else SOFT, Ui.REGULAR), wrap())
+            setOnClickListener {
+                it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                pick()
+                sound() // drawn again with the new choice
+            }
+        }, wide(top = 8))
+        section("Ren's voice", 18)
+        for ((id, name) in KiriBook.voices) choice(name, if (id == KiriState.voice) "Chosen" else "Tap to hear", id == KiriState.voice) {
+            if (id != KiriState.voice) {
+                KiriState.voice = id
+                KiriPlayer.restart()
+            }
+            KiriBook.phrases["moment"]?.let { KiriPlayer.sample(a, KiriBook.said["ren$id|1.0|${it.ja}"]) }
+        }
+        section("Casino sounds", 24)
+        for ((id, name, about) in LEVELS) choice(name, about, id == KiriState.level) {
+            if (id != KiriState.level) {
+                KiriState.level = id
+                KiriPlayer.restart()
+            }
+            KiriPlayer.sample(a, KiriBook.sfx["coins"])
+        }
+        section("Words on the screen", 24)
+        choice("Show the phrase", "Romaji and meaning", KiriState.words) { KiriState.words = true }
+        choice("Ears only", "No words", !KiriState.words) { KiriState.words = false }
+        addView(word("A new voice or sound starts this drive from the top.", 14f, SOFT, Ui.REGULAR, false), wide(top = 18))
+        addView(word("Voices: VOICEVOX:玄野武宏, VOICEVOX:青山龍星, VOICEVOX:離途, VOICEVOX:雀松朱司, VOICEVOX:麒ヶ島宗麟, VOICEVOX:ずんだもん, VOICEVOX:四国めたん. Daifuku: Kokoro.",
+            12f, SOFT, Ui.REGULAR, false), wide(top = 12))
+    }
+}
+
+// The note's paper, with a small tail towards the cat; gold while it is your turn.
+class KiriNote(paper: Int, private val radius: Float, private val tail: Float) : Drawable() {
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val path = Path()
+    var color = paper
+        set(v) {
+            if (v == field) return
+            field = v
+            invalidateSelf()
+        }
+
+    override fun draw(c: Canvas) {
+        val b = bounds
+        p.color = color
+        c.drawRoundRect(b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.bottom.toFloat(), radius, radius, p)
+        val x = b.left + b.width() * 0.76f
+        path.reset()
+        path.moveTo(x - tail, b.top + 1f)
+        path.lineTo(x + tail * 0.6f, b.top - tail)
+        path.lineTo(x + tail, b.top + 1f)
+        path.close()
+        c.drawPath(path, p)
+    }
+
+    override fun setAlpha(alpha: Int) {}
+    override fun setColorFilter(filter: android.graphics.ColorFilter?) {}
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity() = android.graphics.PixelFormat.TRANSLUCENT
+}
+
+// The lantern that starts and pauses the show; it glows with the music.
+class KiriLantern(context: Context) : View(context) {
+    private val art: Drawable = context.getDrawable(R.drawable.kiri_lantern)!!
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val glow = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val path = Path()
+    var on = false
+        set(v) {
+            if (v == field) return
+            field = v
+            invalidate()
+        }
+    var live = false
+        set(v) {
+            if (v == field) return
+            field = v
+            invalidate()
+        }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        if (w > 0) glow.shader = RadialGradient(w / 2f, h / 2f, w / 2f, intArrayOf(0xCCFFB347.toInt(), 0x66FFB347, 0x00FFB347), floatArrayOf(0f, 0.62f, 1f), Shader.TileMode.CLAMP)
+    }
+
+    override fun onDraw(c: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val beat = if (live) abs(sin(KiriPlayer.position / KiriBook.BEAT * PI)).toFloat() else 0.5f
+        glow.alpha = if (on) (150 + 105 * beat).toInt() else 120
+        c.drawCircle(w / 2, h / 2, w / 2, glow)
+        val s = 0.80f + (if (live) 0.03f * beat else 0f)
+        val ah = h * s
+        val aw = ah * 100f / 104f
+        art.setBounds(((w - aw) / 2).toInt(), ((h - ah) / 2).toInt(), ((w + aw) / 2).toInt(), ((h + ah) / 2).toInt())
+        art.draw(c)
+        p.color = KiriPage.INK
+        val u = h / 112f
+        if (on) {
+            c.drawRoundRect(w / 2 - 13 * u, h / 2 - 17 * u, w / 2 - 4 * u, h / 2 + 15 * u, 2 * u, 2 * u, p)
+            c.drawRoundRect(w / 2 + 4 * u, h / 2 - 17 * u, w / 2 + 13 * u, h / 2 + 15 * u, 2 * u, 2 * u, p)
+        } else {
+            path.reset()
+            path.moveTo(w / 2 - 11 * u, h / 2 - 19 * u)
+            path.lineTo(w / 2 + 18 * u, h / 2 - 1 * u)
+            path.lineTo(w / 2 - 11 * u, h / 2 + 17 * u)
+            path.close()
+            c.drawPath(path, p)
+        }
+        if (live) postInvalidateDelayed(33)
+    }
+}
+
+// Back or Next, as drawn on a steering wheel.
+class KiriKey(context: Context, private val next: Boolean) : View(context) {
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val path = Path()
+
+    override fun onDraw(c: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val u = w / 66f
+        p.style = Paint.Style.FILL
+        p.color = KiriPage.DUSK
+        c.drawCircle(w / 2, h / 2, w / 2 - u, p)
+        p.style = Paint.Style.STROKE
+        p.strokeWidth = 1.5f * u
+        p.color = KiriPage.EDGE
+        c.drawCircle(w / 2, h / 2, w / 2 - u, p)
+        p.style = Paint.Style.FILL
+        p.color = KiriPage.PAPER
+        c.save()
+        if (!next) c.scale(-1f, 1f, w / 2, h / 2)
+        path.reset()
+        path.moveTo(w / 2 - 10 * u, h / 2 - 11 * u)
+        path.lineTo(w / 2 + 7 * u, h / 2)
+        path.lineTo(w / 2 - 10 * u, h / 2 + 11 * u)
+        path.close()
+        c.drawPath(path, p)
+        c.drawRect(w / 2 + 8 * u, h / 2 - 11 * u, w / 2 + 12 * u, h / 2 + 11 * u, p)
+        c.restore()
+    }
+}
+
+// The days a phrase was heard on, as red stamps.
+class KiriStamps(context: Context, private val all: Int, private val got: Int) : View(context) {
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    override fun onDraw(c: Canvas) {
+        val d = resources.displayMetrics.density
+        val r = height / 2f - d
+        for (i in 0 until all) {
+            val x = r + d + i * (2 * r + 8 * d)
+            p.style = if (i < got) Paint.Style.FILL else Paint.Style.STROKE
+            p.strokeWidth = 1.5f * d
+            p.color = if (i < got) KiriPage.RED else 0xFFCDBB96.toInt()
+            c.drawCircle(x, height / 2f, r, p)
+            if (i >= got) continue
+            p.color = KiriPage.PAPER // a lantern in the stamp
+            c.drawOval(x - r * 0.38f, height / 2f - r * 0.48f, x + r * 0.38f, height / 2f + r * 0.48f, p)
+        }
+    }
+}
+
+class KiriBar(context: Context, private val fill: Int, private val empty: Int) : View(context) {
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    var fraction = 0f
+        set(v) {
+            if (v == field) return
+            field = v
+            invalidate()
+        }
+
+    override fun onDraw(c: Canvas) {
+        val r = height / 2f
+        p.color = empty
+        c.drawRoundRect(0f, 0f, width.toFloat(), height.toFloat(), r, r, p)
+        if (fraction <= 0f) return
+        p.color = fill
+        c.drawRoundRect(0f, 0f, max(height.toFloat(), width * min(fraction, 1f)), height.toFloat(), r, r, p)
+    }
+}
+
+// The inn at night, behind everything. Mist drifts; while the show plays, Ren and Daifuku move on the music's beat,
+// whoever speaks a little more; a string of lanterns lights up, one per finished episode.
+class KiriStage(context: Context) : View(context) {
+    private val inn: Drawable = context.getDrawable(R.drawable.kiri_inn)!!
+    private val ren: Drawable = context.getDrawable(R.drawable.kiri_ren)!!
+    private val cat: Drawable = context.getDrawable(R.drawable.kiri_cat)!!
+    private val mist = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val line = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val wave = Path()
+    private var drift = 0f
+    private var at = 0L
+    var who = ""
+    var foot = 0 // where the note begins: they stand behind it
+        set(v) {
+            if (v == field) return
+            field = v
+            invalidate()
+        }
+    var lit = 0
+        set(v) {
+            if (v == field) return
+            field = v
+            invalidate()
+        }
+    var live = false
+        set(v) {
+            if (v == field) return
+            field = v
+            at = 0
+            invalidate()
+        }
+
+    init {
+        contentDescription = "Ren and Daifuku the cat in front of the inn in the mist"
+    }
+
+    override fun onDraw(c: Canvas) {
+        val w = width.toFloat()
+        val d = resources.displayMetrics.density
+        val h = foot + 24 * d
+        if (w <= 0f || foot <= 0) return
+        val now = System.nanoTime()
+        if (live && at != 0L) drift += min((now - at) / 1e9f, 0.1f)
+        at = now
+        c.drawColor(KiriPage.GROUND)
+        val k = max(w / 360f, h / 260f)
+        val iw = 360f * k
+        val ih = 260f * k
+        val left = (w - iw) * 0.72f
+        c.save()
+        c.clipRect(0f, 0f, w, h)
+        inn.setBounds(left.toInt(), (h - ih).toInt(), (left + iw).toInt() + 1, h.toInt() + 1)
+        inn.draw(c)
+        lanterns(c, w, 62 * d)
+        fog(c, w, h, 0.70f, 0.05f, 46, 9f)
+        // on the beat: down on it, up after
+        val beat = if (live) KiriPlayer.position / KiriBook.BEAT else 0.0
+        val bounce = if (live) abs(sin(beat * PI)).toFloat() else 0f
+        val tall = min(h - 78 * d, w * 0.84f)
+        figure(c, ren, w * 0.31f, h, tall * 240f / 270f, tall, bounce * (if (who == "ren") 7f else 3f) * d)
+        figure(c, cat, w * 0.80f, foot + 6 * d, tall * 0.46f, tall * 0.46f, bounce * (if (who == "cat") 10f else 4f) * d)
+        fog(c, w, h, 0.90f, 0.035f, 60, -14f)
+        c.restore()
+        if (live) postInvalidateDelayed(33)
+    }
+
+    private fun figure(c: Canvas, what: Drawable, x: Float, foot: Float, w: Float, h: Float, up: Float) {
+        if (h < 1f) return
+        what.setBounds(0, 0, w.toInt(), h.toInt())
+        c.save()
+        c.translate(x - w / 2, foot - h - up)
+        what.draw(c)
+        c.restore()
+    }
+
+    private fun lanterns(c: Canvas, w: Float, top: Float) {
+        val d = resources.displayMetrics.density
+        val n = 12
+        val on = if (lit > 0 && lit % n == 0) n else lit % n // this stretch of the road
+        val sag = top + 34 * d
+        line.style = Paint.Style.STROKE
+        line.strokeWidth = 1.2f * d
+        line.color = 0x66FFFFFF
+        wave.reset()
+        wave.moveTo(0f, top)
+        wave.quadTo(w / 2, sag, w, top)
+        c.drawPath(wave, line)
+        line.style = Paint.Style.FILL
+        for (i in 0 until n) {
+            val t = (i + 0.5f) / n
+            val x = w * t
+            val y = (1 - t) * (1 - t) * top + 2 * t * (1 - t) * sag + t * t * top + 8 * d
+            if (i < on) {
+                line.color = 0x44FFB347
+                c.drawCircle(x, y, 11 * d, line)
+                line.color = KiriPage.LAMP
+            } else line.color = 0xFF34376B.toInt()
+            c.drawOval(x - 5 * d, y - 6 * d, x + 5 * d, y + 6 * d, line)
+        }
+    }
+
+    private fun fog(c: Canvas, w: Float, h: Float, level: Float, size: Float, alpha: Int, speed: Float) {
+        mist.color = Color.argb(alpha, 0xDD, 0xE0, 0xFF)
+        wave.reset()
+        val y = h * level
+        val move = drift * speed * resources.displayMetrics.density / w
+        wave.moveTo(0f, h)
+        for (i in 0..24) {
+            val x = i / 24f
+            val up = sin((x * 1.6 + move) * 2 * PI) * 0.6 + sin((x * 2.9 - move * 1.7 + 0.3) * 2 * PI) * 0.4
+            wave.lineTo(x * w, y + (up * size * h).toFloat())
+        }
+        wave.lineTo(w, h)
+        wave.close()
+        c.drawPath(wave, mist)
+    }
+}

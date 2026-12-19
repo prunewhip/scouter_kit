@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The big lantern that starts Radio Kiri. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="100dp" android:height="104dp" android:viewportWidth="100" android:viewportHeight="104">
+    <path android:pathData="M27.5,15.0 C5.0,32.5 5.0,72.5 27.5,90.0 L72.5,90.0 C95.0,72.5 95.0,32.5 72.5,15.0 Z">
+        <aapt:attr name="android:fillColor"><gradient android:type="linear" android:startX="0" android:startY="15.0" android:endX="0" android:endY="90.0"><item android:offset="0.000" android:color="#FFFFE9A8" /><item android:offset="0.500" android:color="#FFFFB347" /><item android:offset="1.000" android:color="#FFF0722A" /></gradient></aapt:attr>
+    </path>
+    <path android:fillColor="#FF2A1633" android:pathData="M27.5,15.0 L72.5,15.0 L72.5,5.0 L27.5,5.0 Z M30.0,90.0 L70.0,90.0 L70.0,100.0 L30.0,100.0 Z" />
+    <path android:strokeColor="#FFB4501C" android:strokeWidth="3.0" android:strokeLineCap="round" android:strokeLineJoin="round" android:strokeAlpha="0.6" android:pathData="M15.0,37.5 L85.0,37.5 M11.2,55.0 L88.8,55.0 M15.0,72.5 L85.0,72.5" />
+</vector>

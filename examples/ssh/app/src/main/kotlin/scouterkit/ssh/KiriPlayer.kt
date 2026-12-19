@@ -20,6 +20,7 @@ import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadata
+import android.media.MediaPlayer
 import android.media.PlaybackParams
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
@@ -33,7 +34,9 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent
 import java.nio.ByteOrder
+import java.util.concurrent.Callable
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -185,6 +188,32 @@ object KiriPlayer {
         knew = null
         leap(0.0)
         changed()
+    }
+
+    // One sound by itself, for the page (the bell, a phrase, a voice): the show pauses for it.
+    private var sampler: MediaPlayer? = null
+
+    fun sample(c: Context, s: KiriSound?) {
+        if (s == null) return
+        pause()
+        sampler?.release()
+        sampler = null
+        val p = MediaPlayer()
+        runCatching {
+            p.setAudioAttributes(attrs)
+            c.assets.openFd("kiri/${s.file}").use { p.setDataSource(it.fileDescriptor, it.startOffset, it.length) }
+            p.setVolume(0.7f, 0.7f)
+            p.setOnCompletionListener {
+                if (sampler === it) sampler = null
+                it.release()
+            }
+            p.prepare()
+            p.start()
+            sampler = p
+        }.onFailure {
+            p.release()
+            Log.w(ScouterService.TAG, "kiri: ${s.name} cannot be played: ${it.message}")
+        }
     }
 
     // ---- the wheel
@@ -350,7 +379,13 @@ object KiriPlayer {
             changed()
             val t0 = SystemClock.elapsedRealtime()
             KiriBook.load(c)
-            for (s in KiriBook.loops.values) if (s.name !in loops) loops[s.name] = decode(c, s, false)
+            val four = Executors.newFixedThreadPool(4)
+            try {
+                val todo = KiriBook.loops.values.filter { it.name !in loops }
+                four.invokeAll(todo.map { s -> Callable { loops.put(s.name, decode(c, s, false)) } }).forEach { it.get() }
+            } finally {
+                four.shutdownNow()
+            }
             KiriBook.sfx["fire"]?.let { if (it.file !in pcm) pcm[it.file] = decode(c, it, false) }
             if (drive == null) {
                 val d = KiriDrive(KiriState.drives + 1)

@@ -201,6 +201,11 @@ class MainActivity : Activity() {
         pages += askPage()
         for (p in pages) content.addView(p, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         for (p in pages) p.foldLongText() // the long explanations: their first lines, "more" for the rest
+        kiri = KiriPage(this).also { // Radio Kiri, polite Japanese for the road: a page with a look of its own
+            it.room(dp(TAB_ROOM_DP - 6))
+            pages += it.view
+            content.addView(it.view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        }
         selectTab(getPreferences(MODE_PRIVATE).getInt("tab", 0), animate = false)
         handle(intent)
     }
@@ -228,7 +233,8 @@ class MainActivity : Activity() {
             setPadding(dp(5), dp(5), dp(5), dp(5))
             elevation = dp(12).toFloat()
         }
-        val items = listOf("glasses" to "Glasses", "screen" to "Screen", "mic" to "Voice", "chat" to "Ask", "gear" to "Settings")
+        val items = listOf("glasses" to "Glasses", "screen" to "Screen", "mic" to "Voice", "chat" to "Ask", "lantern" to "Japanese",
+            "gear" to "Settings")
         for ((i, item) in items.withIndex()) {
             val (icon, name) = item
             // pill: the whole tab (its light capsule while chosen); inside, the icon over the name.
@@ -238,7 +244,7 @@ class MainActivity : Activity() {
                     when (i) {
                         items.size - 1 -> startActivity(Intent(this@MainActivity, SettingsActivity::class.java))
                         0 -> selectTab(glassesPage)
-                        else -> selectTab(listOf(0, 1, 3, ASK_TAB)[i])
+                        else -> selectTab(listOf(0, 1, 3, ASK_TAB, KIRI_TAB)[i])
                     }
                 }
             }
@@ -283,13 +289,27 @@ class MainActivity : Activity() {
                 animate().scaleX(1f).scaleY(1f).setDuration(260).setInterpolator(android.view.animation.OvershootInterpolator(1.6f)).start()
             }
             pill.background = if (on) rounded(0x2EFFFFFF, dp(30).toFloat()) else null
-            glyph.color = if (on) Ui.ACCENT else Ui.MUTED
+            glyph.color = if (!on) Ui.MUTED else if (tab == KIRI_TAB) KiriPage.LAMP else Ui.ACCENT
             label.setTextColor(if (on) Ui.TEXT else Ui.MUTED)
         }
         getPreferences(MODE_PRIVATE).edit().putInt("tab", tab).apply()
         wantPreview()
         if (tab == 1) previewView.refresh()
         if (tab == ASK_TAB) ask?.refresh()
+        showKiri()
+    }
+
+    // ------------------------------------------------ Japanese (KiriPage, Radio Kiri's own icon shows the same)
+
+    private var kiri: KiriPage? = null
+    private val KIRI_TAB = 5
+
+    // It moves only while it is seen; the window's bars take its night while it shows.
+    private fun showKiri() {
+        val here = tab == KIRI_TAB
+        if (here && resumed) kiri?.show() else kiri?.hide()
+        window.statusBarColor = if (here) KiriPage.NIGHT else Ui.BG
+        window.navigationBarColor = if (here) KiriPage.GROUND else Ui.BG
     }
 
     // A page's tab in the bar (the Terminal is in the Glasses tab), and its place from left to right.
@@ -297,7 +317,8 @@ class MainActivity : Activity() {
         0, TERMINAL_TAB -> 0
         1 -> 1
         3 -> 2
-        else -> 3
+        ASK_TAB -> 3
+        else -> 4
     }
 
     private fun tabPlace(page: Int) = itemOf(page) * 2 + if (page == TERMINAL_TAB) 1 else 0
@@ -341,6 +362,7 @@ class MainActivity : Activity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
+        if (tab == KIRI_TAB && kiri?.back() == true) return // its open sheet
         if (tab == TERMINAL_TAB) return selectTab(0) // the Terminal is inside the Glasses tab
         @Suppress("DEPRECATION")
         super.onBackPressed()
@@ -444,7 +466,6 @@ class MainActivity : Activity() {
         val apps = listOf(listenApp, RoundAction(this, "chat", "Ask") { selectTab(ASK_TAB) },
             RoundAction(this, "headphones", "Podcasts") { startActivity(Intent(this, PodcastActivity::class.java)) }, carApp,
             RoundAction(this, "bolt", "Learn") { startActivity(Intent(this, LearnActivity::class.java)) },
-            RoundAction(this, "lantern", "Kiri") { startActivity(Intent(this, KiriActivity::class.java)) },
             RoundAction(this, "captions", "Captions") {
                 if (!ScouterService.running) android.widget.Toast.makeText(this, "Start Vox first", android.widget.Toast.LENGTH_SHORT).show()
                 else ScouterService.send(this, ScouterService.ACTION_PANEL, "do" to "captions")
@@ -1827,7 +1848,7 @@ class MainActivity : Activity() {
 
     // Find anything: every tab's labels (and Settings', from the row under the results).
     private fun find(start: String = "") {
-        val names = listOf("Glasses", "Screen", "Terminal", "Voice", "Ask")
+        val names = listOf("Glasses", "Screen", "Terminal", "Voice", "Ask", "Japanese")
         Finder.open(this, pages.mapIndexed { i, p -> names[i] to p }, start,
             "Look in Settings" to { q -> startActivity(Intent(this, SettingsActivity::class.java).putExtra("find", q)) }) { i, f ->
             selectTab(i)
@@ -2093,6 +2114,7 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         resumed = false
+        kiri?.hide()
         content.removeCallbacks(readyTick)
         content.removeCallbacks(showLater)
         showQueued = false
