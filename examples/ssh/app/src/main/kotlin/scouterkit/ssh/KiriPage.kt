@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RadialGradient
@@ -68,7 +69,7 @@ class KiriPage(private val a: Activity) {
     private val lantern = KiriLantern(a)
     private val goLabel = word("Start", 16f, PAPER, SERIF)
     private var sheet: View? = null
-    private var bottom = 0
+    private var spare = 0 // below the sheets' text: Vox's tab bar
     private var visible = false
 
     private val tick = object : Runnable {
@@ -93,7 +94,7 @@ class KiriPage(private val a: Activity) {
 
     // Space kept free at the bottom (Vox's tab bar).
     fun room(px: Int) {
-        bottom = px
+        spare = px
         column.setPadding(a.dp(16), a.dp(12), a.dp(16), px + a.dp(10))
     }
 
@@ -253,7 +254,7 @@ class KiriPage(private val a: Activity) {
         // the phrase of the moment stays up while the others talk about it
         val key = c.show ?: if (turn) null else (i downTo max(i - 6, 0)).firstNotNullOfOrNull { d.cues[it].show }
         val p = key?.let { KiriBook.phrases[it] }
-        if (p == null || !KiriState.words) return Says(head, if (turn) "Say it!" else "Ears on the road", turn = turn)
+        if (p == null || !KiriState.words) return Says(head, if (turn) "Say it!" else "Just listen", small = if (turn || !KiriState.words) "" else "The phrase will show up here.", turn = turn)
         return Says(head, p.romaji, p.ja.trimEnd('。'), p.en, turn)
     }
 
@@ -292,7 +293,7 @@ class KiriPage(private val a: Activity) {
         }
         val inside = LinearLayout(a).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(a.dp(24), a.dp(20), a.dp(24), a.dp(24) + bottom)
+            setPadding(a.dp(24), a.dp(20), a.dp(24), a.dp(24) + spare)
         }
         val top = LinearLayout(a).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         top.addView(word(title, 28f, INK, SERIF, false), lp(0, weight = 1f))
@@ -581,6 +582,8 @@ class KiriStage(context: Context) : View(context) {
     private val cat: Drawable = context.getDrawable(R.drawable.kiri_cat)!!
     private val mist = Paint(Paint.ANTI_ALIAS_FLAG)
     private val line = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val edge = Paint()
+    private var thin: Shader? = null
     private val wave = Path()
     private var drift = 0f
     private var at = 0L
@@ -589,6 +592,9 @@ class KiriStage(context: Context) : View(context) {
         set(v) {
             if (v == field) return
             field = v
+            val d = resources.displayMetrics.density // the night closes softly behind the note
+            edge.shader = LinearGradient(0f, v - 26 * d, 0f, v + 20 * d, KiriPage.GROUND and 0xFFFFFF, KiriPage.GROUND, Shader.TileMode.CLAMP)
+            thin = LinearGradient(0f, v - 30 * d, 0f, v + 16 * d, 0x3CDDE0FF, 0x00DDE0FF, Shader.TileMode.CLAMP)
             invalidate()
         }
     var lit = 0
@@ -628,13 +634,14 @@ class KiriStage(context: Context) : View(context) {
         inn.draw(c)
         lanterns(c, w, 62 * d)
         fog(c, w, h, 0.70f, 0.05f, 46, 9f)
+        c.drawRect(0f, foot - 26 * d, w, h, edge)
         // on the beat: down on it, up after
         val beat = if (live) KiriPlayer.position / KiriBook.BEAT else 0.0
         val bounce = if (live) abs(sin(beat * PI)).toFloat() else 0f
         val tall = min(h - 78 * d, w * 0.84f)
         figure(c, ren, w * 0.31f, h, tall * 240f / 270f, tall, bounce * (if (who == "ren") 7f else 3f) * d)
         figure(c, cat, w * 0.80f, foot + 6 * d, tall * 0.46f, tall * 0.46f, bounce * (if (who == "cat") 10f else 4f) * d)
-        fog(c, w, h, 0.90f, 0.035f, 60, -14f)
+        fog(c, w, h, 0.90f, 0.035f, 60, -14f, thin)
         c.restore()
         if (live) postInvalidateDelayed(33)
     }
@@ -674,8 +681,9 @@ class KiriStage(context: Context) : View(context) {
         }
     }
 
-    private fun fog(c: Canvas, w: Float, h: Float, level: Float, size: Float, alpha: Int, speed: Float) {
-        mist.color = Color.argb(alpha, 0xDD, 0xE0, 0xFF)
+    private fun fog(c: Canvas, w: Float, h: Float, level: Float, size: Float, alpha: Int, speed: Float, soft: Shader? = null) {
+        mist.shader = soft
+        mist.color = if (soft != null) Color.WHITE else Color.argb(alpha, 0xDD, 0xE0, 0xFF)
         wave.reset()
         val y = h * level
         val move = drift * speed * resources.displayMetrics.density / w

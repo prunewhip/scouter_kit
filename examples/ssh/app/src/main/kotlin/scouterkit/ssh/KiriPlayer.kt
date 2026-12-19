@@ -305,12 +305,13 @@ object KiriPlayer {
             KeyEvent.KEYCODE_HEADSETHOOK -> if (!recent) return false
             else -> return false
         }
-        main.post { press(code) }
+        val t = SystemClock.uptimeMillis()
+        main.post { press(code, t) }
         return true
     }
 
-    private fun press(code: Int) {
-        val t = SystemClock.uptimeMillis()
+    // t: when the key went down (not when a busy phone got to it: two quick presses stay two).
+    private fun press(code: Int, t: Long = SystemClock.uptimeMillis()) {
         if (code == keyCode && t - keyAt < 150) return // a car that sends one press twice
         keyAt = t
         keyCode = code
@@ -755,7 +756,7 @@ object KiriPlayer {
             override fun onMediaButtonEvent(intent: Intent): Boolean {
                 val e: KeyEvent = (if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
                 else @Suppress("DEPRECATION") intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT)) ?: return false
-                if (e.action == KeyEvent.ACTION_DOWN && e.repeatCount == 0) press(e.keyCode)
+                if (e.action == KeyEvent.ACTION_DOWN && e.repeatCount == 0) press(e.keyCode, e.eventTime)
                 return true
             }
 
