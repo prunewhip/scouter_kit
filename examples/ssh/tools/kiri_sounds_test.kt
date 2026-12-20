@@ -187,6 +187,23 @@ fun main() {
             bad++
             println("$words meant by $heard: not $right")
         }
+    // "I don't know", as the ear writes it; an answer next to it still counts; "um" is no answer yet
+    for ((heard, rest) in listOf("i don't know" to "", "I don’t know." to ".", "um i don't know" to "um", "i don't know wait" to "wait", "no idea" to "", "i'm not sure" to "", "i can't remember" to "",
+        "分かりません" to "", "please wait" to null, "not" to null, "no worries" to null, "お待ちください" to null, "少々お待ち" to null, "お願いします" to null, "もう一度" to null))
+        if (KiriSounds.lost(heard) != (rest != null) || rest != null && KiriSounds.withoutLost(heard) != rest) {
+            bad++
+            println("$heard: lost ${KiriSounds.lost(heard)}, the rest \"${KiriSounds.withoutLost(heard)}\"")
+        }
+    for ((heard, um) in listOf("um" to true, "oh it means" to true, "うん" to true, "変" to true, "and" to true, "" to false, "wait" to false, "お待ち" to false, "it's fine" to false))
+        if (KiriSounds.thinking(heard) != um) {
+            bad++
+            println("$heard: thinking ${KiriSounds.thinking(heard)}")
+        }
+    for ((heard, close) in listOf("お待ち" to true, "ください" to true, "お待ちください" to true, "turn left in 500 feet" to false, "okay" to false, "thank you" to false))
+        if (KiriSounds.close("少々お待ちください。", listOf("少々", "お待ち", "ください"), heard) != close) {
+            bad++
+            println("$heard: close ${!close}")
+        }
     for (x in swayed) {
         val (fit, tempo) = KiriSounds.sway(curve(x.ref), curve(x.got))
         if (abs(fit - x.fit) > 0.02f || abs(tempo - x.tempo) > 0.06f) {

@@ -77,14 +77,14 @@ if [ -n "${KIRI_EAR:-}" ] && until_log "kiri: the ear is ready" 90; then
   until_log "nothing said for wait/0" 40
   adb shell am start -W -n "$KIRI" --es wheel next > /dev/null
   until_log "listens for wait/0, time 2" 20
-  # From here on the test presses Next itself. A piece said wrong, then right; then half of the phrase, its other half,
-  # all of it, and once more alone. The model is slow under the ARM translation: up to a minute and a half for each.
+  # From here on the test presses Next itself. A piece asked for and said wrong: the answer is told; then half of the phrase, and its other
+  # half. The model is slow under the ARM translation: up to a minute and a half for each.
   adb shell am start -W -n "$KIRI" --es say wrong > /dev/null
   until_log "said wait/0 .*not yet, try 1" 200 && shot 16-kiri-e-wrong 1
-  until_log "done with wait/0 after 2" 200 && shot 16-kiri-e-right 1
+  until_log "tells wait/0 (told)" 60 && shot 16-kiri-e-told 4
   adb shell am start -W -n "$KIRI" --es say half > /dev/null
-  until_log "said wait .*not yet, try 1" 200 && shot 16-kiri-e-half 3
-  until_log "done with wait after 4" 600 && shot 16-kiri-e-whole 3
+  until_log "said wait .*close, try 1" 200 && shot 16-kiri-e-half 3
+  until_log "done with wait after 2" 400 && shot 16-kiri-e-whole 3
   # What was wrong at first comes back before the end, and is right now.
   adb shell am start -W -n "$KIRI" --es say end > /dev/null
   until_log "brings back wait/0" 60 && shot 16-kiri-e-back 2
@@ -93,11 +93,12 @@ if [ -n "${KIRI_EAR:-}" ] && until_log "kiri: the ear is ready" 90; then
 fi
 # the rest of the lesson, without stopping at the bells
 adb shell am start -W -n "$KIRI" --es say "''" --es waits no > /dev/null
-for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
+[ -n "${KIRI_EAR:-}" ] || for i in 1 2 3 4 5 6 7 8; do
   adb shell "input keyevent KEYCODE_MEDIA_NEXT; input keyevent KEYCODE_MEDIA_NEXT"
   sleep 1
 done
-shot 16-kiri-e-the-end 25
+until_log "drive 1 finished" 90
+shot 16-kiri-e-the-end 4
 for i in 18 50 82; do
   tap $i 94
   shot "16-kiri-f-sheet-$i" 3
@@ -106,13 +107,26 @@ for i in 18 50 82; do
 done
 adb shell input keyevent KEYCODE_MEDIA_PREVIOUS
 shot 16-kiri-g-again 12
+# Next, three times quickly: the next lesson, from the middle of this one; and once more.
+for _ in 1 2 3; do
+  adb shell am start -W -n "$KIRI" --es wheel lesson > /dev/null
+  until_log "on to lesson 2" 10 && break
+done
+shot 16-kiri-g-onward 8
+for _ in 1 2 3; do
+  adb shell am start -W -n "$KIRI" --es wheel lesson > /dev/null
+  until_log "on to lesson 3" 10 && break
+done
+sleep 4
 adb shell input keyevent KEYCODE_MEDIA_PAUSE
 shot 16-kiri-g-paused 1
-# The big quiz over two lessons, quickly: every answer right; then what it found, and the points.
-adb shell am start -W -n "$KIRI" --es say right --es waits yes --es pace fast --ei quiz 2 > /dev/null
+# The big quiz over two lessons, quickly: the first answer is "I don't know", then half of a phrase, the rest right; then
+# what it found, and the points.
+adb shell am start -W -n "$KIRI" --es say quiz --es waits yes --es pace fast --ei quiz 2 > /dev/null
 shot 16-kiri-i-quiz-a 12
 if [ -n "${KIRI_EAR:-}" ]; then
-  until_log "the quiz: knows" 600
+  until_log "gives up" 200 && shot 16-kiri-i-quiz-lost 1
+  until_log "the quiz: knows" 900
   shot 16-kiri-i-quiz-b 4
   shot 16-kiri-i-quiz-c 4
   shot 16-kiri-i-quiz-d 40
@@ -123,6 +137,8 @@ adb shell input keyevent KEYCODE_BACK
 sleep 1
 tap 18 94
 shot 16-kiri-j-lessons 3
+scroll
+shot 16-kiri-j-lessons-b 1
 adb shell input keyevent KEYCODE_BACK
 adb shell am start -W -n "$KIRI" --es pace slow --ez play true > /dev/null
 shot 16-kiri-j-slow 10
@@ -150,7 +166,7 @@ if grep -A 2 "FATAL EXCEPTION" "$OUT/logcat.txt" | grep -q "Process: $PKG" || gr
 fi
 # The grades: the wrong line twice (one more try, then on), then the right one.
 if [ -n "${KIRI_EAR:-}" ]; then
-  for want in "the buttons can be heard" "waits for wait/0 (2)" "listens for wait/0, time 1" "listens for wait/0, time 2" "said wait/0 .*not yet, try 1" "done with wait/0 after 2" "said wait .*not yet, try 1" "done with wait after 4" "wait/0 is tricky: 2 more" "brings back wait/0, 2 more" "so far wait/0: 1 of 1" "done with wait/0 after 1" "on the tune" "drive 1 finished" "the pace is 1.35" "the quiz: knows 2 of 2" "the pace is 0.9"; do
+  for want in "the buttons can be heard" "waits for wait/0 (2)" "listens for wait/0, time 1" "listens for wait/0, time 2" "said wait/0 .*not yet, try 1" "tells wait/0 (told), +0" "said wait .*close, try 1" "done with wait after 2" "on to lesson 2, from the middle of 1" "on to lesson 3, from the middle of 2" "gives up, try 1" "(given), +0" "(half), +" "wait/0 is tricky: 2 more" "brings back wait/0, 2 more" "so far wait/0: 1 of 1" "done with wait/0 after 1" "on the tune" "drive 1 finished" "the pace is 1.35" "the quiz: knows 4 of 5" "suggests lesson 1 again" "the pace is 0.9"; do
     grep -q "kiri: .*$want" "$OUT/vox.txt" || { echo "Radio Kiri: not in the log: $want"; grep "kiri: " "$OUT/vox.txt"; exit 4; }
   done
 fi

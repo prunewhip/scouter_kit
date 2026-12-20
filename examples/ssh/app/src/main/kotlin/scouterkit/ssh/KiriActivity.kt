@@ -11,10 +11,10 @@ class KiriActivity : Activity() {
     companion object {
         const val PLAY = "play" // started with this extra: the drive begins at once
         private const val QUIZ = "quiz" // a debug build: the big quiz, over so many lessons
-        private const val WHEEL = "wheel" // a debug build: "next" or "back"
+        private const val WHEEL = "wheel" // a debug build: "next", "back", or "lesson" (Next, three times quickly)
         private const val WAITS = "waits" // a debug build: yes or no, stops at the bells
         private const val PACE = "pace" // a debug build: slow, easy, normal or fast
-        private const val SAY = "say" // a debug build: what its microphone hears from now on: "right", "wrong", "half", or "" for the real one
+        private const val SAY = "say" // a debug build: what its microphone hears from now on: "right", "wrong", "half", "quiz" (does not know the first one, knows half of the next whole phrase), or "" for the real one
     }
 
     private lateinit var page: KiriPage
@@ -37,7 +37,12 @@ class KiriActivity : Activity() {
         if (BuildConfig.DEBUG) i?.getStringExtra(SAY)?.let { how ->
             KiriPlayer.testPress = true
             var first = true
-            KiriPlayer.testMic = if (how.isEmpty()) null else ({ c, show, mode, _ -> testLine(c, show, mode, if (first) how else "right").also { first = false } })
+            var half = how == "quiz"
+            KiriPlayer.testMic = if (how.isEmpty()) null else ({ c, show, mode, _ ->
+                val now = if (how != "quiz") (if (first) how else "right") else if (first) "lost" else if (half && '/' !in show) "half".also { half = false } else "right"
+                first = false
+                testLine(c, show, mode, now)
+            })
             if (how == "wrong" || how == "half") KiriPlayer.testTurn(how == "half")
             KiriPlayer.testLive = how == "end"
             if (how == "end") KiriPlayer.testEnd()
@@ -46,9 +51,11 @@ class KiriActivity : Activity() {
         if (BuildConfig.DEBUG) i?.getStringExtra(WHEEL)?.let { what ->
             KiriPlayer.testPress = false
             KiriPlayer.testMic = { _, _, _, _ -> Silence() }
-            val code = if (what == "next") KeyEvent.KEYCODE_MEDIA_NEXT else KeyEvent.KEYCODE_MEDIA_PREVIOUS
+            val code = if (what == "back") KeyEvent.KEYCODE_MEDIA_PREVIOUS else KeyEvent.KEYCODE_MEDIA_NEXT
             val audio = getSystemService(android.media.AudioManager::class.java)
-            for (way in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) audio.dispatchMediaKeyEvent(KeyEvent(way, code))
+            for (n in 0 until if (what == "lesson") 3 else 1) window.decorView.postDelayed({
+                for (way in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) audio.dispatchMediaKeyEvent(KeyEvent(way, code))
+            }, 350L * n)
         }
         if (BuildConfig.DEBUG) i?.getStringExtra(WAITS)?.let { KiriState.waits = it == "yes" }
         if (BuildConfig.DEBUG) i?.getStringExtra(PACE)?.let {
@@ -71,6 +78,7 @@ class KiriActivity : Activity() {
         val p = KiriBook.phrases.getValue(show.substringBefore('/'))
         val i = show.substringAfter('/', "").toIntOrNull() ?: if (how == "half") 0 else null
         return KiriPlayer.lineMic(c, when {
+            how == "lost" -> "cat|${KiriBook.CAT}|" + KiriBook.say.getValue("unsure")[0]
             how == "wrong" -> "cat|${KiriBook.CAT}|" + KiriBook.say.getValue("hello")[0]
             mode == KiriDrive.MEAN -> "cat|${KiriBook.CAT}|" + (i?.let { p.parts[it].en.replaceFirstChar { x -> x.uppercaseChar() } + "." } ?: p.en)
             else -> "ren${KiriState.voice}|${KiriBook.FULL}|" + (i?.let { p.parts[it].ja + "。" } ?: p.ja)

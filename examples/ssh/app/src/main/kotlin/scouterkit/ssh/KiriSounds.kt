@@ -2,6 +2,7 @@ package scouterkit.ssh
 
 import java.text.Normalizer
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.log10
@@ -112,6 +113,11 @@ object KiriSounds {
 
     fun grade(want: String, heard: String) = near(sound(want), sound(heard))
 
+    // Half of a phrase, or something close to it: it counts, for half. parts: its longer pieces. Of 600 phrases said by
+    // learners 95% come this far at least, of English and small talk 2%.
+    fun close(want: String, parts: List<String>, heard: String) =
+        grade(want, heard) >= GOOD || parts.any { p -> sound(p).let { it.length > 4 && near(it, sound(heard)) >= ALONE } }
+
     // How much of each piece of a phrase was there, from one way of laying what was heard along the whole of it. Tuned on
     // the same clips: with GOOD, PART and BIT together 8% of half phrases pass (48% without), and 92% of whole ones.
     fun shares(parts: List<String>, heard: String): List<Float> {
@@ -165,6 +171,8 @@ object KiriSounds {
         return Score((CLOSE * ((near - 0.3f) / 0.7f).coerceIn(0f, 1f)).roundToInt(), (RHYTHM * time.coerceIn(0.0, 1.0)).roundToInt(), (QUICK * ((12 - after) / 7).coerceIn(0.0, 1.0)).roundToInt())
     }
 
+    const val ALONE = 0.6f // one piece of a phrase, where all of it was asked for
+    const val NEARLY = 0.42f // a piece by itself: not right, but close
     const val CLOSE = 50
     const val RHYTHM = 35
     const val QUICK = 15
@@ -246,6 +254,28 @@ object KiriSounds {
     fun meant(words: List<String>, heard: String) = heard.split('\n').any { line ->
         val got = sound(line)
         means(words, line) || got.length in 2..14 && words.any { w -> sound(w).let { it.length >= 3 && near(it, got) >= 0.7f } }
+    }
+
+    // "I don't know", in so many words, taken out of what was heard: the rest may still be an answer ("I don't know, wait?").
+    private val lost = Regex("\\b(i )?(really )?(dont|do not|cannot|\\w+'t) (know|remember|recall)( it| that| this)?\\b|\\b(i )?(dunno|forgot)( it)?\\b|\\b(i have |i've )?(got )?no (idea|clue)\\b|\\b(i'?m )?not sure\\b|\\b(i )?give up\\b|[わ分]かりません|知りません")
+    private val lostByEar = listOf("アイドンノー", "アイドントノー", "ノーアイディア").map { sound(it) }
+
+    fun withoutLost(heard: String) = heard.split('\n').joinToString("\n") { line ->
+        val got = sound(line)
+        val kana = line.any { it in 'ァ'..'ヶ' || it in 'ぁ'..'ん' }
+        if (kana && lostByEar.any { abs(it.length - got.length) <= 2 && near(it, got) >= 0.8f }) "" else plain(line).replace(lost, " ").trim()
+    }
+
+    fun lost(heard: String) = withoutLost(heard) != heard.split('\n').joinToString("\n") { plain(it) }
+
+    private fun plain(line: String) = line.replace('’', '\'').lowercase(Locale.ROOT).trim()
+
+    // Only a sound made while thinking, or the beginning of an answer: no answer yet.
+    private val filler = ("um umm uh uhh uhm hmm hm mm mmm mhm er erm ah oh eh so like well it it's its means mean is this that that's a the i i'm think maybe let me see all o and andmed armed him hen pm tim " + // the last ones: how the ear writes um and hmm
+        "うん うーん ん んー んん え えー えっと あ あー あの は ふん む 変 変ん").split(" ").toSet()
+
+    fun thinking(heard: String) = heard.isNotBlank() && heard.split('\n').all { line ->
+        line.lowercase(Locale.ROOT).split(Regex("[^\\p{L}'ー]+")).filter { it.isNotEmpty() }.all { it in filler }
     }
 
     // An English answer: any of the words that count (means, from the book) is enough.

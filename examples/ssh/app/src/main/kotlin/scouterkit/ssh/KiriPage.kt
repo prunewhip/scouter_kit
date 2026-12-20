@@ -76,6 +76,9 @@ class KiriPage(private val a: Activity) {
     private val nextLabel = word("Skip", 15f, PAPER, SERIF)
     private val repeat by lazy { pill("Repeat last lesson", 0x402A2659, PAPER, EDGE) { KiriPlayer.repeatLesson(a) } }
     private val quiz by lazy { pill("Quiz me", 0x402A2659, PAPER, EDGE) { KiriPlayer.quiz(a) } }
+    // and while it plays, in the same places
+    private val lost by lazy { pill("I don't know", 0x402A2659, PAPER, EDGE) { KiriPlayer.lost() } }
+    private val onward by lazy { pill("Next lesson", 0x402A2659, PAPER, EDGE) { KiriPlayer.nextLesson(a) } }
     private val pace by lazy { pill("", 0xB80B0C24.toInt(), PAPER) { faster() } }
     private var sheet: View? = null
     private val ears by lazy { pill("", LAMP, INK) { hear() } }
@@ -257,6 +260,8 @@ class KiriPage(private val a: Activity) {
         val row = LinearLayout(a).apply { orientation = LinearLayout.HORIZONTAL; minimumHeight = a.dp(40) }
         row.addView(repeat, lp(0, weight = 1.5f))
         row.addView(quiz, lp(0, weight = 1f).apply { leftMargin = a.dp(8) })
+        row.addView(lost, lp(0, weight = 1f))
+        row.addView(onward, lp(0, weight = 1f).apply { leftMargin = a.dp(8) })
         column.addView(ears, wide(top = 8))
         column.addView(row, wide(top = 8))
 
@@ -306,7 +311,7 @@ class KiriPage(private val a: Activity) {
             d != null -> Says("Paused", "Tap the lantern", small = "It goes on from the line you were at.")
             KiriPlayer.done != null -> ended(KiriPlayer.done!!)
             KiriState.drives == 0 -> Says("Welcome to the inn", "Tap the lantern", small = "Then just listen. I explain everything.")
-            KiriState.readyForNew() && KiriBook.ready -> Says("Ready when you are", "Tap the lantern", small = KiriDrive.titleOf(KiriState.lessons))
+            KiriState.readyForNew() && KiriBook.ready -> Says("Ready when you are", "Tap the lantern", small = KiriDrive.titleOf(KiriState.new))
             KiriState.today -> Says("Done for today, if you like", "Tap for more", small = "A little practice, nothing new. Or pick a button.")
             else -> Says("Ready when you are", "Tap the lantern", small = "A little practice. Nothing new.")
         }
@@ -359,8 +364,9 @@ class KiriPage(private val a: Activity) {
 
     private fun ended(d: KiriDrive): Says {
         if (d.lesson != KiriDrive.QUIZZES || d.results.isEmpty()) return sum(d, if (d.mine.values.any { it }) "Said from memory! Tap for more" else "Done. Tap for more")
-        val no = d.results.filter { !it.value }.keys.mapNotNull { KiriBook.phrases[it]?.en }
-        return Says("Your big quiz", "You know ${d.results.size - no.size} of ${d.results.size}", small = if (no.isEmpty()) "All of them! Tap for more." else "To practice: " + no.joinToString(" "))
+        val yes = d.results.values.count { it }
+        val no = d.results.filter { !it.value }.keys.map { named(it) }.distinct()
+        return Says("Your big quiz", "$yes of ${d.results.size} right", small = if (no.isEmpty()) "All of them! It's in My lessons." else "To practice: " + no.joinToString(", "))
     }
 
     // While it waits for the player, hears them, and says how it was. The answer stays hidden when it was asked for.
@@ -385,7 +391,8 @@ class KiriPage(private val a: Activity) {
             KiriDrive.HOLD -> asked("Your turn! Press Next, then say it")
             KiriDrive.SPEAK -> asked(if (c.text != KiriDrive.EAR) "One moment" else if (KiriPlayer.landed.isEmpty()) "I'm listening. Sing it!"
                 else "✓ " + KiriPlayer.landed.mapNotNull { n -> p.parts.getOrNull(n)?.romaji }.joinToString("  ✓ "))
-            KiriDrive.FIX, KiriDrive.TAP, KiriDrive.ALONG -> if (KiriPlayer.stars == 2) Says("That's it! Now all of it", p.en, small = "In Japanese")
+            KiriDrive.FIX, KiriDrive.TAP, KiriDrive.ALONG -> if (KiriPlayer.stars == 2) Says("Close! That counts. +${KiriPlayer.won} points", romaji, sounds, en)
+                else if (KiriPlayer.stars == 0) Says("Here's the answer", romaji, sounds, en)
                 else Says("Good try. Listen", romaji, sounds, if (heard.isEmpty()) en else "I heard: $heard")
             KiriDrive.GRADE -> KiriPlayer.score.let { s ->
                 if (s == null) Says(if (KiriPlayer.hears) "Nothing heard" else "My ears are not here yet", romaji, sounds, en)
@@ -403,19 +410,25 @@ class KiriPage(private val a: Activity) {
         val live = visible && on && !KiriPlayer.loading
         stage.live = live
         stage.all = max(KiriBook.lessons.size, 1)
-        stage.lit = KiriState.lessons
+        stage.lit = KiriState.learned
         lantern.live = live
         lantern.on = on
         val c = if (on) KiriPlayer.cue else null
         stage.who = c?.who ?: ""
         say(goLabel, if (on) "Pause" else if (d == null) "Start" else "Keep going")
-        say(backLabel, if (d == null) "Last lesson" else "Say it again")
+        val redo = KiriState.redo()
+        say(backLabel, if (d != null) "Say it again" else if (redo != null) "Lesson ${redo + 1} again" else "Last lesson")
+        say(repeat, if (redo != null) "Redo lesson ${redo + 1}" else "Repeat last lesson")
         say(nextLabel, if (d == null) "New lesson" else if (KiriPlayer.listening) "Done" else if (KiriPlayer.hears) "Say it" else "Skip")
         val met = KiriState.lastLesson >= 0
-        val v = if (met) View.VISIBLE else View.GONE
+        val v = if (met && !on) View.VISIBLE else View.GONE
         if (repeat.visibility != v) repeat.visibility = v
-        val q = if (KiriState.lessons > 0) View.VISIBLE else View.GONE
+        val q = if (KiriState.learned > 0 && !on) View.VISIBLE else View.GONE
         if (quiz.visibility != q) quiz.visibility = q
+        val x = if (!on) View.GONE else if (KiriPlayer.asks) View.VISIBLE else View.INVISIBLE // it keeps its place
+        if (lost.visibility != x) lost.visibility = x
+        val o = if (on) View.VISIBLE else View.GONE
+        if (onward.visibility != o) onward.visibility = o
         say(pace, "Speed: ${PACES.firstOrNull { it.first == KiriState.pace }?.second ?: "Easy"}")
         val lacks = when {
             KiriEar.fetching -> "Getting my ears, ${KiriEar.percent}%"
@@ -482,7 +495,9 @@ class KiriPage(private val a: Activity) {
         val steps = listOf("Tap the lantern" to "One small phrase. A few minutes, then it stops.", "Just listen" to "The cat explains a bit, Ren chants it on the beat. Too fast? Tap Speed.",
             "Hear the bell? Your turn" to "It waits for you, as long as you like. The ticks are the rhythm.", "Press Next, then say it" to "The forward button on your steering wheel. Not right yet? You hear that part again, and try again. Press it twice to skip.",
             "Missed it? Press Back" to "You hear it again. After a lesson, Back repeats it and Next starts a new one.",
-            "What do you know? Quiz me" to "It asks about every lesson so far. Then it tells you what you know.")
+            "Don't know it?" to "Say: I don't know. You hear the answer, and on it goes. It comes back another time. A close guess counts.",
+            "Next lesson, now" to "Press Next three times, quickly.",
+            "What do you know? Quiz me" to "Single words and little situations, from every lesson so far. Your results are in My lessons.")
         for ((i, s) in steps.withIndex()) {
             val row = LinearLayout(a).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
             row.addView(word("${i + 1}", 24f, PAPER, SERIF).apply { background = rounded(RED, a.dp(25).toFloat()) }, lp(a.dp(50), a.dp(50)))
@@ -504,8 +519,28 @@ class KiriPage(private val a: Activity) {
     // A phrase is yours once it was said from memory on three days: a red stamp for each.
     private fun words(): Unit = open("My lessons") {
         val done = KiriState.lessons
-        addView(word(if (done == 0) "One small phrase at a time. The first one is waiting." else "$done of ${KiriBook.lessons.size} learned. ${KiriState.quizzed().let { (yes, all) -> if (all.isEmpty()) "" else "In your last big quiz you knew ${yes.size} of ${all.size}. " }}A stamp for each day you say one from memory. Three, and it's yours. Tap any Japanese to hear it.",
+        val redo = KiriState.redo()
+        if (redo != null) KiriBook.phrases[KiriBook.lessons[redo].key]?.let { p ->
+            addView(word("\"${p.en.trimEnd('.')}\" keeps slipping away. Lesson ${redo + 1} again would help.", 16f, INK, SERIF, false), wide(top = 12))
+            addView(pill("Redo lesson ${redo + 1}", RED, PAPER) {
+                back()
+                KiriPlayer.play(a, redo)
+            }, wrap().apply { topMargin = a.dp(8) })
+        }
+        addView(word(if (done == 0) "One small phrase at a time. The first one is waiting." else "${KiriState.learned} of ${KiriBook.lessons.size} learned. ${KiriState.quizzed().let { (yes, all) -> if (all.isEmpty()) "" else "In your last big quiz you knew ${yes.size} of ${all.size}. " }}A stamp for each day you say one from memory. Three, and it's yours. Tap any Japanese to hear it.",
             15f, SOFT, Ui.REGULAR, false), wide(top = 8))
+        val quizzes = KiriState.quizzes
+        if (quizzes.isNotEmpty()) {
+            addView(word("Your quizzes", 20f, INK, SERIF, false), wide(top = 16))
+            for (q in quizzes.take(6)) {
+                val row = LinearLayout(a).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+                row.addView(word(q.day.format(java.time.format.DateTimeFormatter.ofPattern("MMM d", java.util.Locale.US)), 16f, SOFT, Ui.REGULAR, false), lp(0, weight = 1f))
+                row.addView(word("${q.right} of ${q.asked} right, ${q.points} points", 16f, RED, SERIF, false), wrap())
+                addView(row, wide(top = 10))
+                addView(KiriBar(a, RED, FAINT).apply { fraction = q.right.toFloat() / max(q.asked, 1) }, wide(a.dp(6), 5))
+                if (q.missed.isNotEmpty()) addView(word("Missed: " + q.missed.map { named(it) }.distinct().joinToString(", "), 14f, SOFT, Ui.REGULAR, false), wide(top = 4))
+            }
+        }
         val tricky = KiriState.tricky()
         if (tricky.isNotEmpty()) {
             addView(word("Tricky for you", 20f, INK, SERIF, false), wide(top = 16))
@@ -514,7 +549,7 @@ class KiriPage(private val a: Activity) {
                 val p = KiriBook.phrases[x.id.trimEnd('?').substringBefore('/')] ?: continue
                 val part = x.id.trimEnd('?').substringAfter('/', "").toIntOrNull()?.let { p.parts.getOrNull(it) }
                 addView(heard(part?.romaji ?: p.romaji, part?.read ?: p.read, part?.en ?: p.en, part?.let { it.ja + "。" } ?: p.ja, 16f), wide(top = 12).apply { leftMargin = a.dp(16) })
-                addView(word((if (x.id.endsWith("?")) "What it means. " else "") + "Missed ${x.miss} ${if (x.miss == 1) "time" else "times"}. ${x.left} more right and it's off the list.", 14f, RED, SERIF, false),
+                addView(word((if (x.id.endsWith("?")) "What it means. " else "") + "Missed ${times(x.miss)}${if (x.lost > 0) ", you didn't know it ${times(x.lost)}" else ""}. ${x.left} more right and it's off the list.", 14f, RED, SERIF, false),
                     wide(top = 2).apply { leftMargin = a.dp(16) })
             }
         }
@@ -523,11 +558,12 @@ class KiriPage(private val a: Activity) {
             val p = KiriBook.phrases[l.key] ?: continue
             addView(View(a).apply { setBackgroundColor(FAINT) }, wide(a.dp(1), 16))
             addView(word("Lesson ${i + 1}", 14f, RED, SERIF, false), wide(top = 14))
-            if (i == done) {
+            if (i == done || KiriState.left(i)) {
                 addView(word(p.en, 20f, INK, SERIF, false))
+                if (i < done) addView(word("You went past this one.", 14f, SOFT, Ui.REGULAR, false), wide(top = 4))
                 addView(pill("Start this lesson", RED, PAPER) {
                     back()
-                    KiriPlayer.newLesson(a)
+                    KiriPlayer.play(a, i)
                 }, wrap().apply { topMargin = a.dp(10) })
                 continue
             }
@@ -557,6 +593,14 @@ class KiriPage(private val a: Activity) {
         }
     }
 
+    private fun times(n: Int) = if (n == 1) "once" else if (n == 2) "twice" else "$n times"
+
+    // What is asked, by its name in the tricky list ("wait/1?"): in English.
+    private fun named(id: String): String {
+        val p = KiriBook.phrases[id.trimEnd('?').substringBefore('/')] ?: return ""
+        return id.trimEnd('?').substringAfter('/', "").toIntOrNull()?.let { p.parts.getOrNull(it) }?.let { "${it.romaji} (${it.en})" } ?: p.en.trimEnd('.')
+    }
+
     private fun tale(f: KiriBook.Fact) = LinearLayout(a).apply {
         orientation = LinearLayout.VERTICAL
         addView(word("True story: ${f.title}", 15f, RED, SERIF, false))
@@ -574,7 +618,7 @@ class KiriPage(private val a: Activity) {
         val streak = KiriState.streak()
         if (streak > 1) addView(word("$streak days in a row", 17f, INK, SERIF, false), wide(top = 10))
         addView(word("How you get them", 19f, INK, SERIF, false), wide(top = 24))
-        for ((what, many) in listOf("How close you said it" to "${KiriSounds.CLOSE}", "How well you ride the tune" to "${KiriSounds.RHYTHM}", "How soon after the bell" to "${KiriSounds.QUICK}", "Right on the first try" to "double")) {
+        for ((what, many) in listOf("How close you said it" to "${KiriSounds.CLOSE}", "How well you ride the tune" to "${KiriSounds.RHYTHM}", "How soon after the bell" to "${KiriSounds.QUICK}", "A close guess, or half of it" to "half", "Right on the first try" to "double")) {
             val row = LinearLayout(a).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
             row.addView(word(what, 16f, INK, Ui.REGULAR, false), lp(0, weight = 1f))
             row.addView(word(many, 18f, RED, SERIF), wrap())
