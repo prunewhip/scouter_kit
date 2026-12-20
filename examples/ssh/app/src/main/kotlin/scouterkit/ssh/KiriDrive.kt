@@ -356,6 +356,7 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
     @Volatile var reviewed = false // the cat has said how the speaking went
     @Volatile var asked = 0 // said out loud and graded in this drive
     @Volatile var good = 0
+    val moved = HashSet<String>() // phrases whose next day the grades have changed already
     var signOff = -1.0 // where the last line begins
         private set
     var missing = 0 // lines the book has no sound for (a check looks at this)

@@ -531,7 +531,8 @@ object KiriPlayer {
         val p = KiriBook.phrases.getValue(a.key)
         val piece = a.piece?.let { p.parts.getOrNull(it) }
         val want = piece?.ja ?: p.ja
-        heard = t.split('\n').maxByOrNull { KiriSounds.grade(want, it) } ?: t // the ear's two readings: the better one
+        // the ear's two readings: the better one
+        heard = if (a.mode == KiriDrive.MEAN) t.substringBefore('\n') else t.split('\n').maxByOrNull { KiriSounds.grade(want, it) } ?: t
         val near = KiriSounds.grade(want, heard)
         val english = a.mode == KiriDrive.MEAN || a.mode == KiriDrive.WHICH // asked for a meaning, or for first or second
         val right = when (a.mode) {
@@ -570,7 +571,8 @@ object KiriPlayer {
             if (right) h.good++
             KiriState.spoke(a.show, stars)
             KiriState.addLight(if (stars == 3) 50 else if (right) 30 else 10)
-            if (right && tries == 1) KiriState.knows(a.key) else if (!right) KiriState.back(a.key)
+            // when the phrase comes round again: at most one step a drive, and only the whole phrase sends it further away
+            if ((!right || a.piece == null && tries == 1) && h.moved.add(a.key)) if (right) KiriState.knows(a.key) else KiriState.back(a.key)
         }
         val hard = if (a.piece != null || heard.isEmpty()) null
             else KiriBook.phrases.getValue(a.key).parts.withIndex().minByOrNull { KiriSounds.grade(it.value.ja, heard) }?.index
