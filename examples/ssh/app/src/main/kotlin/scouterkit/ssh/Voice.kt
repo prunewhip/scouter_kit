@@ -219,6 +219,7 @@ object Parakeet {
 interface Transcriber {
     val vadConfig: VadModelConfig
     fun text(samples: FloatArray): String
+    fun partial(samples: FloatArray): String = text(samples) // what there is so far, while it is still being said
     fun release()
 }
 
@@ -397,6 +398,7 @@ class VoiceListener(
     private val flushOnStop: Boolean = false,
     private val onLive: () -> Unit = {}, // the microphone is on (Car mode's chime)
     private val mic: Mic = GlassesMic,
+    private val every: Long = 600,
 ) {
     @Volatile private var stopped = false
 
@@ -453,9 +455,9 @@ class VoiceListener(
                         before.clear()
                         onSpeaking(true)
                     }
-                    if (speaking && realtime && now - lastPartial > 600 && phrase.size > 8000) {
+                    if (speaking && realtime && now - lastPartial > every && phrase.size > 8000) {
                         lastPartial = now
-                        val t = engine.text(phrase.toArray())
+                        val t = engine.partial(phrase.toArray())
                         if (t.isNotEmpty() && !stopped) onPartial(t)
                     }
                     while (!vad.empty()) {

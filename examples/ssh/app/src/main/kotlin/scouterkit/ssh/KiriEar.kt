@@ -32,6 +32,10 @@ class KiriEar(c: Context) : Transcriber {
     private var closed = false
     @Volatile var seconds = 0.0 // how long the last of it was
         private set
+    @Volatile var curve = FloatArray(0) // and how loud from moment to moment: its rhythm
+        private set
+    @Volatile var took = 0L // ms it needed to read it
+        private set
 
     // Heard twice, with quiet around it and without: a line for each, as road noise seldom spoils both the same way (the
     // better one counts: 91 to 95% of a beginner's phrases pass at 5 to 10 dB over the road, of one reading 84 to 87%).
@@ -41,10 +45,15 @@ class KiriEar(c: Context) : Transcriber {
         val from = android.os.SystemClock.elapsedRealtime()
         seconds = samples.size / 16000.0
         val x = calm(samples)
+        curve = KiriSounds.curve(x)
         val t = listOf(read(FloatArray(4800) + x + FloatArray(4800)), read(x)).filter { it.isNotEmpty() }.distinct().joinToString("\n")
-        android.util.Log.i(ScouterService.TAG, "kiri: ${samples.size / 16} ms of speech read in ${android.os.SystemClock.elapsedRealtime() - from} ms")
+        took = android.os.SystemClock.elapsedRealtime() - from
+        Log.i(ScouterService.TAG, "kiri: ${samples.size / 16} ms of speech read in $took ms")
         return t
     }
+
+    @Synchronized
+    override fun partial(samples: FloatArray): String = if (closed) "" else read(calm(samples))
 
     // The road's rumble out: everything below 250 Hz, gently, twice.
     private fun calm(samples: FloatArray): FloatArray {

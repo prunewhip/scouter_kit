@@ -47,11 +47,21 @@ object KiriBook {
     // one contains (that one rests once this is learned). note: the explanation to read.
     // join: the pieces that are learned as one; what they make follows after the pieces in parts.
     class Phrase(val key: String, val ja: String, val romaji: String, val en: String, val beats: List<Int>, val parts: List<Part>, val join: List<List<Int>>,
-                 val sits: List<Pair<String, String>>, val ask: String, val remind: String, val note: String, val over: String?, val means: List<List<String>>) {
+                 val sits: List<Pair<String, String>>, val ask: String, val remind: String, val note: String, val over: String?, val means: List<List<String>>,
+                 val tune: List<Int>, val curve: FloatArray) {
         val cut = parts.size - join.size // so many pieces there are
         val pieces = parts.take(cut)
         fun chunk(i: Int) = join.indexOfFirst { i in it }.let { if (it < 0) i else cut + it } // what a piece belongs to
         val chunks = pieces.indices.map { chunk(it) }.distinct() // what is learned and asked for as one
+        fun bits(i: Int?) = if (i == null) pieces.indices.toList() else if (i >= cut) join[i - cut] else listOf(i) // what it is made of
+
+        // Each syllable of it, or of a piece as it goes in the whole: how long, in sixteenths, and its note. One note for
+        // each that is said; a long one is held.
+        fun syllables(i: Int?): List<Pair<Int, Int>> {
+            var at = pieces.take(bits(i).first()).sumOf { it.beats.sum() }
+            return (if (i == null) pieces.flatMap { it.beats } else parts[i].beats).map { n -> (beats.subList(at, at + n).sum() to tune[at]).also { at += n } }
+        }
+        fun read(i: Int?) = if (i == null) read else parts[i].read
         val read get() = pieces.joinToString(" ") { it.read }
         val sixteenths get() = beats.sum()
         val sounds get() = beats.size
@@ -73,6 +83,8 @@ object KiriBook {
     var sung: Map<String, KiriSound> = emptyMap()
         private set
     var voices: Map<String, String> = emptyMap() // Ren's: id to name
+        private set
+    var shift: Map<String, Int> = emptyMap() // how much lower each of them sings, in half tones
         private set
     var scenes: Map<String, Map<String, Float>> = emptyMap() // how loud each layer of the music is
         private set
@@ -139,6 +151,7 @@ object KiriBook {
         said = sounds(b.getJSONObject("said"))
         sung = sounds(b.getJSONObject("sung"))
         voices = b.getJSONObject("voices").map { getString(it) }
+        shift = b.getJSONObject("shift").map { getInt(it) }
         scenes = b.getJSONObject("scenes").map { name -> getJSONObject(name).map { getDouble(it).toFloat() } }
         phrases = b.getJSONObject("phrases").map { k ->
             val p = getJSONObject(k)
@@ -147,7 +160,8 @@ object KiriBook {
                 p.getJSONArray("parts").rows { Part(getString(0), getString(1), getString(2), getString(3), getString(4), getJSONArray(5).ints()) },
                 p.optJSONArray("join")?.rows { ints() } ?: emptyList(),
                 p.getJSONArray("sits").rows { getString(0) to getString(1) }, p.getString("ask"), p.getString("remind"),
-                p.getString("note"), p.optString("over").ifEmpty { null }, p.getJSONArray("means").rows { strings() })
+                p.getString("note"), p.optString("over").ifEmpty { null }, p.getJSONArray("means").rows { strings() },
+                p.getJSONArray("tune").ints(), p.getJSONArray("curve").let { a -> FloatArray(a.length()) { a.getDouble(it).toFloat() } })
         }
         capsules = b.getJSONArray("capsules").rows { Capsule(getString(0), getInt(1), getString(2), getString(3)) }
         say = b.getJSONObject("say").map { getJSONArray(it).strings() }
@@ -489,17 +503,22 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
         val piece get() = show.substringAfter('/', "").toIntOrNull()
     }
 
+    class Mark(val at: Double, val read: String, val n: Int) // a note of the tune: the syllable of what it belongs to
+    class Ring(val at: Double, val piece: Int) // a piece was right, while the rest is still being sung
+
     class Turn(val at: Double, val layers: Map<String, Float>, val fade: Double)
     class Fire(val at: Double, val level: Float)
 
     private val rng = Random(seed)
     private val book = KiriBook
     private val ren = "ren" + KiriState.voice.let { if (it in book.voices) it else "11" }
+    private val low = KiriBook.shift[ren.drop(3)] ?: 0
     private val casino = mapOf("calm" to 0.4f, "pachinko" to 1.15f)[KiriState.level] ?: 0.75f
     private val shiny = KiriState.level == "pachinko"
 
     val events = ArrayList<Event>()
     val cues = ArrayList<Cue>()
+    val marks = ArrayList<Mark>()
     val turns = ArrayList<Turn>()
     val fires = ArrayList<Fire>()
     val parts = ArrayList<Double>() // where a scene starts: two quick Nexts go there
@@ -672,23 +691,29 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
 
     // ---- on the beat: Ren chants it, then you do
 
-    // How long each syllable is, in sixteenths: there is one tick for each that is said, and a long one is held.
-    private fun rhythm(key: String, i: Int?): List<Int> {
+    // The tune without words, a note for each syllable. good: of these syllables it rings, the others are only tapped.
+    private fun guide(key: String, i: Int?, slow: Boolean, gain: Float, step: Double = SIX, good: ((Int) -> Boolean)? = null): Double {
         val p = phrase(key)
-        if (i != null) return p.parts[i].beats
-        var at = 0 // the phrase has a length for each Japanese sound: a long syllable is two of them
-        return p.pieces.flatMap { it.beats }.map { n -> p.beats.subList(at, at + n).sum().also { at += n } }
-    }
-
-    private fun ticks(of: List<Int>, slow: Boolean, gain: Float) {
         var at = t
-        for (n in of) {
-            fx("tick", at, gain)
-            at += n * SIX * if (slow) 2 else 1
+        for ((n, x) in p.syllables(i).withIndex()) {
+            if (good == null || good(n)) fx("${if (good == null) "note" else "hit"}_${74 + x.second + low}", at, gain) else fx("tick", at, gain)
+            marks += Mark(at, p.read(i), n)
+            at += x.first * step * if (slow) 2 else 1
         }
+        return at - t
     }
 
-    // A piece, or the whole phrase, on the bar, with a tick for every sound.
+    // One time round, in whole bars, with room to breathe.
+    private fun round(key: String, i: Int?, slow: Boolean) = if (slow && phrase(key).syllables(i).sumOf { it.first } > 7) 2 * BAR else BAR
+
+    // What was said, played back twice as fast: what was right rings out.
+    private fun echo(ask: Ask, good: Collection<Int>): Double {
+        val p = phrase(ask.key)
+        val of = p.bits(ask.piece).flatMap { b -> p.parts[b].beats.map { b } }
+        return guide(ask.key, ask.piece, false, 0.7f, SIX / 2) { of[it] in good }
+    }
+
+    // A piece, or the whole phrase, on the bar, with its tune.
     private fun beat(key: String, i: Int? = null, slow: Boolean = false, times: Int = 2, mode: Int = if (i == null) ALONG else TAP) {
         bar()
         scene("along")
@@ -698,8 +723,8 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
         repeat(times) {
             cue("ren", if (i == null) phrase(key).ja else text, if (i == null) key else null, show = if (i == null) key else "$key/$i", mode = mode)
             if (s != null) put(s, 1f, t - s.lead)
-            ticks(rhythm(key, i), slow, 0.4f)
-            t += if (i == null && slow) 2 * BAR else BAR
+            guide(key, i, slow, 0.4f)
+            t += round(key, i, slow)
         }
     }
 
@@ -889,12 +914,27 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
         if (s == null) missing++ else put(s, gain, at - s.lead)
     }
 
-    // Ren's tune: he sings, you sing, then together.
+    // The tune alone, then Ren with it, twice: it is in the ear before it is taken apart.
+    private fun hook(key: String) {
+        bar()
+        scene("song", fade = 0.02)
+        for (n in 0..2) {
+            guide(key, null, false, if (n == 0) 0.6f else 0.4f)
+            if (n == 0) cue("snd", "the tune") else {
+                cue("ren", phrase(key).ja, key, mode = ALONG)
+                sing(key, t)
+            }
+            t += BAR
+        }
+    }
+
+    // Ren's tune: he sings, you sing, then together. The tune is always there to sing to.
     private fun song(key: String) {
         bar()
-        val plan = listOf("tune", "ren", "you", "ren", "you", "ren")
+        val plan = listOf("tune", "ren", "ren", "you", "ren", "you", "all", "all")
         scene("song", fade = 0.02)
         for ((i, who) in plan.withIndex()) {
+            guide(key, null, false, if (who == "tune" || who == "you") 0.6f else 0.4f)
             when (who) {
                 "tune" -> cue("snd", "the tune")
                 "you" -> {
@@ -906,8 +946,7 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
                 else -> {
                     cue("ren", phrase(key).ja, key, t - 0.15, mode = ALONG)
                     sing(key, t)
-                    if (phrase(key).sixteenths <= 8) sing(key, t + 2 * BEAT, 0.6f) // a short one leaves half a bar: it echoes
-                    if (plan.size - i == 1) put(line("cat", "Everybody!"), 0.9f, t - 0.75)
+                    if (plan.indexOf("all") == i) put(line("cat", "Everybody!"), 0.9f, t - 0.75)
                 }
             }
             t += BAR
@@ -966,6 +1005,7 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
                 "how" -> how(key, i)
                 "sit" -> sit(key)
                 "solo" -> solo(key)
+                "hook" -> hook(key)
                 "ears" -> one(if (KiriPlayer.willHear && KiriState.waits) "ears_on" else "ears_off")
                 "fact" -> story(s.getInt("n"))
                 "bell" -> yourTurn(null, 2, text = BELL)
@@ -1035,7 +1075,7 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
 
     // How long what is asked lasts on the beat, in seconds; 0: it is asked for in English.
     fun length(ask: Ask, aim: Int?): Double =
-        if (ask.mode == MEAN && aim == null) 0.0 else rhythm(ask.key, aim ?: ask.piece).sum() * SIX * if (ask.mode == SLOWLY) 2 else 1
+        if (ask.mode == MEAN && aim == null) 0.0 else phrase(ask.key).syllables(aim ?: ask.piece).sumOf { it.first } * SIX * if (ask.mode == SLOWLY) 2 else 1
 
     companion object {
         const val PRACTICE = -1
@@ -1052,28 +1092,34 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
             cue("snd", YOURS, show = ask.show, mode = HOLD)
             if (nth < 2) fx("cue", gain = 0.8f)
             if (nth < 2 && ask.mode != MEAN) {
-                val r = rhythm(ask.key, aim ?: ask.piece)
+                val i = aim ?: ask.piece
                 t += BEAT
                 bar()
-                while (t < from + 14) {
-                    ticks(r, ask.mode == SLOWLY, 0.35f)
-                    t += if (r.sum() > 8 && ask.mode == SLOWLY) 2 * BAR else BAR
+                while (t < from + 14) { // its tune, over and over: to hum along until it is your turn
+                    guide(ask.key, i, ask.mode == SLOWLY, 0.45f)
+                    t += round(ask.key, i, ask.mode == SLOWLY)
                 }
             } else t += if (nth < 2) 12.0 else 180.0
         }
 
-        // While the player speaks: the bell when the ear is open, and softly the beat goes on. It costs next to nothing (6 dB
-        // under the voice 94 to 97% of a beginner's tries still pass, in quiet all), and alone it is never taken for speech.
-        fun listening(host: KiriDrive, ask: Ask, live: Boolean, from: Double) = KiriDrive(host.n, host.lesson, host.last, host = host) {
+        // While the player sings. live: the ear is open. Two quick ticks, and from begin on the tune, softly, to sing to; rings:
+        // the pieces that were right already. Made anew for each of those, with all that was in it: nothing is cut. The notes in
+        // the microphone cost little, and alone they are not taken for speech (measured: /ear/guide.py).
+        fun listening(host: KiriDrive, ask: Ask, aim: Int?, live: Boolean, from: Double, begin: Double, rings: List<Ring>) = KiriDrive(host.n, host.lesson, host.last, host = host) {
             t = from
             scene("listen", 0.0, 0.01)
             cue("snd", if (live) EAR else SOON, show = ask.show, mode = SPEAK)
-            if (live) fx("cue", gain = 0.8f)
-            t = ceil((from + 0.1) / BEAT) * BEAT
-            while (t < from + 24) {
-                fx("tick", gain = 0.3f)
-                t += 2 * SIX
+            if (live && ask.mode == MEAN && aim == null) fx("cue", gain = 0.8f) else if (live) {
+                for (k in 0..1) fx("tick", begin - BEAT + k * 2 * SIX, 1f)
+                val i = aim ?: ask.piece
+                t = begin
+                while (t < from + 24) {
+                    guide(ask.key, i, ask.mode == SLOWLY, 0.45f)
+                    t += round(ask.key, i, ask.mode == SLOWLY)
+                }
+                for (r in rings) for ((n, x) in phrase(ask.key).syllables(r.piece).take(3).withIndex()) fx("hit_${74 + x.second + low}", r.at + n * SIX / 2, 0.45f)
             }
+            t = from + 24
         }
 
         // Right, or not graded. score: out of a hundred. polish: the piece that could be clearer. more: what else there is to say.
@@ -1083,11 +1129,13 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
                 cue("snd", GRADED, show = ask.show, mode = GRADE)
                 if (stars >= 2) {
                     run = combo
-                    yes(0.02)
+                    t = 0.02
+                    val sung = if (score != null && ask.mode != MEAN) echo(ask, phrase(ask.key).pieces.indices.toList()) else 0.0 // how it went, as a tune
+                    yes(0.02 + sung)
                     // a piece: coins, or a win; the whole phrase pays more, and a really good one is the jackpot
                     val well = (score?.sum ?: 0) + if (whole) 0 else -10
-                    if (score != null) fx(if (well >= 90) "jackpot" else if (well >= 80) "cascade" else if (well >= 70) "win" else "coins", 2 * SIX, 0.75f)
-                    t = BEAT * if (well >= 90) 5 else if (well >= 80) 3 else 2
+                    if (score != null) fx(if (well >= 90) "jackpot" else if (well >= 80) "cascade" else if (well >= 70) "win" else "coins", sung + 2 * SIX, 0.75f)
+                    t = sung + BEAT * if (well >= 90) 5 else if (well >= 80) 3 else 2
                 }
                 one(pool, ask.show, GRADE)
                 if (score != null && whole) cat(book.scores[score.sum.toString()].orEmpty(), ask.show, GRADE)
@@ -1095,7 +1143,10 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
                     one("polish", ask.show, GRADE)
                     part(ask.key, polish, KiriBook.SLOW, GRADE)
                 }
-                for (x in more) one(x, ask.show, GRADE)
+                for (x in more) {
+                    one(x, ask.show, GRADE)
+                    if (x == "tip_tune") beat(ask.key, null, false, 1, GRADE)
+                }
             }
 
         // Not right yet, or only a part of it: kindly, what was there and how the rest goes, on the beat; then the bell again.
@@ -1109,8 +1160,16 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
             if (kind == "whole" || kind == "own") {
                 yes(0.02)
                 fx("coins", 2 * SIX, 0.6f)
-            } else fx(if (partly) "almost" else "miss", 0.02, 0.8f)
-            t = BEAT * if (partly) 1.5 else 1.0
+                t = BEAT
+            } else if (partly && had.isNotEmpty()) { // what was right rings, what was not is only a tap
+                t = 0.02
+                t += echo(ask, had)
+                fx("coins", t, 0.35f)
+                t += BEAT
+            } else {
+                fx(if (partly) "almost" else "miss", 0.02, 0.8f)
+                t = BEAT * if (partly) 1.5 else 1.0
+            }
             if (stuck) one("stuck", show, FIX)
             for ((n, i) in had.withIndex()) {
                 if (n == 0) one("part_ok", "${ask.key}/$i", FIX)

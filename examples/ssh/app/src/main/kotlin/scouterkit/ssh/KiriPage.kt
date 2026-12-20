@@ -12,7 +12,11 @@ import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.text.SpannableString
 import android.text.TextUtils
+import android.text.style.ForegroundColorSpan
+import android.text.style.StyleSpan
+import android.text.style.UnderlineSpan
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -86,6 +90,32 @@ class KiriPage(private val a: Activity) {
         }
     }
 
+    // Sing along: the syllable of the tune that sounds now.
+    private val karaoke = object : Runnable {
+        override fun run() {
+            val d = KiriPlayer.drive
+            val text = mid.text.toString()
+            val at = KiriPlayer.position
+            val m = d?.marks?.lastOrNull { it.at <= at + 0.05 }?.takeIf { KiriPlayer.playing && it.read == text && at - it.at < 0.9 }
+            val key = "$text ${m?.n}"
+            if (key != sungNow) {
+                sungNow = key
+                val x = SpannableString(text)
+                for ((n, w) in Regex("[^- ]+").findAll(text).withIndex()) {
+                    if (n == m?.n) {
+                        val from = w.range.first
+                        x.setSpan(ForegroundColorSpan(RED), from, w.range.last + 1, 0)
+                        x.setSpan(StyleSpan(Typeface.BOLD), from, w.range.last + 1, 0)
+                        x.setSpan(UnderlineSpan(), from, w.range.last + 1, 0)
+                    }
+                }
+                if (text.isNotEmpty()) mid.text = x
+            }
+            view.postDelayed(this, if (m != null) 50 else 150)
+        }
+    }
+    private var sungNow = ""
+
     init {
         KiriPlayer.prepare(a)
         view.setBackgroundColor(GROUND)
@@ -112,6 +142,7 @@ class KiriPage(private val a: Activity) {
         KiriPlayer.seen(a)
         KiriEar.fetch(a, false) { a.runOnUiThread { arrived() } } // by itself only where it costs nothing
         view.post(tick)
+        view.post(karaoke)
         if (!KiriState.told) { // the very first time: the rules, then straight into the first drive
             KiriState.told = true
             view.post { if (sheet == null) how() }
@@ -122,6 +153,7 @@ class KiriPage(private val a: Activity) {
         if (!visible) return
         visible = false
         view.removeCallbacks(tick)
+        view.removeCallbacks(karaoke)
         stage.live = false
         lantern.live = false
         KiriPlayer.onChange = null
@@ -350,13 +382,14 @@ class KiriPage(private val a: Activity) {
         val heard = KiriPlayer.heard.let { if (it.length > 30) it.take(29).trim() + "…" else it }
         return when (c.mode) {
             KiriDrive.HOLD -> asked("Your turn! Press Next, then say it")
-            KiriDrive.SPEAK -> asked(if (c.text == KiriDrive.EAR) "I'm listening. Say it!" else "One moment")
+            KiriDrive.SPEAK -> asked(if (c.text != KiriDrive.EAR) "One moment" else if (KiriPlayer.landed.isEmpty()) "I'm listening. Sing it!"
+                else "✓ " + KiriPlayer.landed.mapNotNull { n -> p.parts.getOrNull(n)?.romaji }.joinToString("  ✓ "))
             KiriDrive.FIX, KiriDrive.TAP, KiriDrive.ALONG -> if (KiriPlayer.stars == 2) Says("That's it! Now all of it", p.en, small = "In Japanese")
                 else Says("Good try. Listen", romaji, sounds, if (heard.isEmpty()) en else "I heard: $heard")
             KiriDrive.GRADE -> KiriPlayer.score.let { s ->
                 if (s == null) Says(if (KiriPlayer.hears) "Nothing heard" else "My ears are not here yet", romaji, sounds, en)
                 else Says("${"★".repeat(KiriPlayer.stars)}${"☆".repeat(3 - KiriPlayer.stars)}  ${s.sum} of 100", "+${KiriPlayer.won} points", romaji,
-                    "Close ${s.close} of 60, rhythm ${s.beat} of 25, quick ${s.quick} of 15")
+                    "Close ${s.close} of ${KiriSounds.CLOSE}, rhythm ${s.beat} of ${KiriSounds.RHYTHM}, quick ${s.quick} of ${KiriSounds.QUICK}")
             }
             else -> null
         }
@@ -540,7 +573,7 @@ class KiriPage(private val a: Activity) {
         val streak = KiriState.streak()
         if (streak > 1) addView(word("$streak days in a row", 17f, INK, SERIF, false), wide(top = 10))
         addView(word("How you get them", 19f, INK, SERIF, false), wide(top = 24))
-        for ((what, many) in listOf("How close you said it" to "60", "The rhythm" to "25", "How soon after the bell" to "15", "Right on the first try" to "double")) {
+        for ((what, many) in listOf("How close you said it" to "${KiriSounds.CLOSE}", "How well you ride the tune" to "${KiriSounds.RHYTHM}", "How soon after the bell" to "${KiriSounds.QUICK}", "Right on the first try" to "double")) {
             val row = LinearLayout(a).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
             row.addView(word(what, 16f, INK, Ui.REGULAR, false), lp(0, weight = 1f))
             row.addView(word(many, 18f, RED, SERIF), wrap())

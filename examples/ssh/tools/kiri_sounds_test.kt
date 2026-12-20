@@ -140,6 +140,20 @@ private val shared = listOf(
     Triple(listOf("おま", "たせ", "いたし", "ました"), "omoma yash", listOf(0.882f, 0.200f, 0.200f, 0.610f)),
 )
 
+// Loudness curves: Ren's, somebody's, and how well the rhythm sits (loosely sung, only said, sung by another voice, read by a beginner).
+private class Sway(val ref: String, val got: String, val fit: Float, val tempo: Float)
+private val swayed = listOf(
+    Sway("0 0 0 0 0 1 4 7 10 16 21 22 22 23 23 24 24 24 24 23 22 21 18 13 9 10 11 13 17 21 22 22 21 20 15 7 2 3 3 2 1 3 9 15 19 19 20 19 18 18 19 19 18 15 11 13 20 23 24 22 15 4 0 2 5 8 11 14 16 16 15 12 12 13 14 15 15 15 13 8 2 0 0 0 3 11 16 17 17 17 18 15 9 12 20 24 24 22 14 5 1 0 3 11 20 24 24 22 20 19 20 20 19 17 14 12 10 5 1 0 0 0 0 0 0",
+        "0 0 0 0 0 0 3 8 14 17 17 16 19 23 24 24 23 21 19 19 20 22 22 20 16 15 17 17 15 16 20 23 23 23 22 19 18 19 19 17 17 18 18 19 19 20 19 19 19 19 19 17 15 14 15 19 23 24 24 23 18 9 3 6 11 14 14 16 18 19 19 19 19 19 18 18 18 18 18 18 17 15 8 2 2 6 13 16 17 16 10 8 16 23 21 16 13 13 13 10 8 12 16 18 18 16 15 13 11 7 3 1 1 0 0 0 0 0 0 0 0 0 0 0", 0.644f, 0.960f),
+    Sway("0 0 0 0 0 1 4 7 10 16 21 22 22 23 23 24 24 24 24 23 22 21 18 13 9 10 11 13 17 21 22 22 21 20 15 7 2 3 3 2 1 3 9 15 19 19 20 19 18 18 19 19 18 15 11 13 20 23 24 22 15 4 0 2 5 8 11 14 16 16 15 12 12 13 14 15 15 15 13 8 2 0 0 0 3 11 16 17 17 17 18 15 9 12 20 24 24 22 14 5 1 0 3 11 20 24 24 22 20 19 20 20 19 17 14 12 10 5 1 0 0 0 0 0 0",
+        "0 0 0 0 0 0 2 7 11 14 14 13 17 22 24 24 24 22 18 15 15 15 13 13 15 16 16 15 14 15 15 15 14 13 11 9 12 17 20 19 13 4 3 9 13 10 3 1 4 9 10 4 5 12 15 11 8 9 11 8 5 7 12 14 12 8 3 0 0 0 0 0 0 0 0", 0.315f, 0.813f),
+    Sway("0 0 0 0 0 2 9 17 22 24 24 24 24 24 24 23 20 17 16 15 11 6 2 1 4 11 17 19 19 19 19 18 18 19 19 20 21 21 21 20 18 13 6 3 6 10 11 10 5 1 0 0 0 1 0 3 7 11 11 11 9 4 4 10 15 15 12 6 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0",
+        "0 0 0 0 1 3 3 6 15 22 24 24 24 24 24 24 21 18 18 18 17 17 15 12 11 12 15 18 21 23 23 23 23 22 22 21 20 19 17 18 20 22 21 15 7 5 13 18 19 19 18 18 18 18 18 17 16 16 16 17 17 18 13 4 3 9 9 7 11 14 14 14 13 12 11 10 8 4 2 0 0 0 0 0 0 0 0 0 0", 0.798f, 1.042f),
+    Sway("0 0 0 0 0 1 5 10 14 17 17 14 10 12 18 23 24 22 15 4 0 2 6 9 12 14 16 17 17 16 16 15 14 13 14 15 14 9 3 0 0 1 5 11 15 16 16 16 16 13 9 12 20 23 24 20 12 3 0 0 3 12 20 23 23 22 21 20 20 20 19 16 13 12 10 6 2 0 0 0 0 0 0",
+        "0 0 0 5 16 23 23 21 17 15 16 21 24 24 23 19 10 6 10 17 21 19 16 15 18 17 9 2 1 5 8 10 12 17 21 23 21 17 10 8 15 22 24 22 19 13 9 12 16 18 18 16 14 15 19 20 20 19 18 16 14 11 7 3 1 0 0 0 0 0 0", 0.649f, 0.813f),
+)
+private fun curve(s: String) = s.split(" ").map { it.toFloat() }.toFloatArray()
+
 fun main() {
     var bad = 0
     for ((parts, heard, want) in shared) {
@@ -150,7 +164,8 @@ fun main() {
         }
     }
     // the score: said as Ren says it, at once: all of it; slowly and late: less; worth something as long as it is right
-    for ((got, want) in listOf(KiriSounds.score(1f, 1.5, 1.5, 2.0).sum to 100, KiriSounds.score(0.5f, 6.0, 1.5, 20.0).sum to 20, KiriSounds.score(0.75f, 1.6, 1.5, 4.0).sum to 80, KiriSounds.score(1f, 0.9, 0.0, 3.0).sum to 100))
+    for ((got, want) in listOf(KiriSounds.score(1f, 1.5, 1.5, 2.0).sum to 100, KiriSounds.score(0.5f, 6.0, 1.5, 20.0).sum to 10, KiriSounds.score(0.75f, 1.6, 1.5, 4.0).sum to 80, KiriSounds.score(1f, 0.9, 0.0, 3.0).sum to 100,
+        KiriSounds.score(1f, 1.5, 1.5, 2.0, 0.5f).sum to 70, KiriSounds.score(1f, 1.5, 1.5, 2.0, 0.8f).sum to 100))
         if (got != want) {
             bad++
             println("a score of $got, not $want")
@@ -172,6 +187,19 @@ fun main() {
             bad++
             println("$words meant by $heard: not $right")
         }
-    println("${measured.size} scores, ${shared.size} phrases in pieces, $bad wrong")
+    for (x in swayed) {
+        val (fit, tempo) = KiriSounds.sway(curve(x.ref), curve(x.got))
+        if (abs(fit - x.fit) > 0.02f || abs(tempo - x.tempo) > 0.06f) {
+            bad++
+            println("a rhythm of $fit at $tempo, not ${x.fit} at ${x.tempo}")
+        }
+    }
+    // a curve: loud, then 12 dB less, is 24 and then 12
+    val c = KiriSounds.curve(FloatArray(6400) { (if (it < 3200) 0.4f else 0.1f) * if (it % 2 == 0) 1 else -1 })
+    if (c.size != 20 || abs(c[3] - 24f) > 0.1f || abs(c[15] - 12f) > 0.1f) {
+        bad++
+        println("a curve of ${c.toList()}")
+    }
+    println("${measured.size} scores, ${swayed.size} rhythms, ${shared.size} phrases in pieces, $bad wrong")
     if (bad > 0) exitProcess(1)
 }

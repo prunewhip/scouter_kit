@@ -36,6 +36,7 @@ class KiriActivity : Activity() {
             var first = true
             KiriPlayer.testMic = if (how.isEmpty()) null else ({ c, show, mode, _ -> testLine(c, show, mode, if (first) how else "right").also { first = false } })
             if (how == "wrong" || how == "half") KiriPlayer.testTurn(how == "half")
+            KiriPlayer.testLive = how == "end"
             if (how == "end") KiriPlayer.testEnd()
         }
         if (BuildConfig.DEBUG) i?.getStringExtra(WAITS)?.let { KiriState.waits = it == "yes" }

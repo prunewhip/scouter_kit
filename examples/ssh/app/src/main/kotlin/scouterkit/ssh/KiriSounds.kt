@@ -2,9 +2,13 @@ package scouterkit.ssh
 
 import java.text.Normalizer
 import java.util.Locale
+import kotlin.math.exp
+import kotlin.math.ln
+import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 // How near what was heard is to what was asked, by sound: 1 the same, 0 nothing alike. Tuned on 420 clips of English
 // voices reading "oh mah chee" and the like: GOOD lets 95% of them pass in quiet, 92% in road noise, and 3% of English
@@ -154,10 +158,88 @@ object KiriSounds {
 
     // near: 0 to 1. took, beat: how long it was, and how long it is on the beat (seconds; 0: an answer in English, there is
     // nothing to keep time with). after: how long after the bell it began.
-    fun score(near: Float, took: Double, beat: Double, after: Double): Score {
+    // fit: how well the rhythm of a whole phrase sat on Ren's (sway); a piece is too short for that: its length counts.
+    fun score(near: Float, took: Double, beat: Double, after: Double, fit: Float? = null): Score {
         val r = if (beat > 0) took / (beat + 0.25) else 1.0 // the detector leaves a bit of quiet around it
-        val time = if (r < 0.55) (r - 0.25) / 0.3 else if (r > 1.5) (3 - r) / 1.5 else 1.0
-        return Score((60 * ((near - 0.3f) / 0.7f).coerceIn(0f, 1f)).roundToInt(), (25 * time.coerceIn(0.0, 1.0)).roundToInt(), (15 * ((10 - after) / 7).coerceIn(0.0, 1.0)).roundToInt())
+        val time = if (fit != null) (fit - 0.5) / 0.26 else if (r < 0.55) (r - 0.25) / 0.3 else if (r > 1.5) (3 - r) / 1.5 else 1.0
+        return Score((CLOSE * ((near - 0.3f) / 0.7f).coerceIn(0f, 1f)).roundToInt(), (RHYTHM * time.coerceIn(0.0, 1.0)).roundToInt(), (QUICK * ((12 - after) / 7).coerceIn(0.0, 1.0)).roundToInt())
+    }
+
+    const val CLOSE = 50
+    const val RHYTHM = 35
+    const val QUICK = 15
+
+    // How loud it is from moment to moment: 0 to 24 dB, in steps of 20 ms. x: 16 kHz, without the low end.
+    fun curve(x: FloatArray): FloatArray {
+        val n = x.size / 320
+        if (n < 3) return FloatArray(0)
+        val e = FloatArray(n) { i ->
+            var sum = 0.0
+            for (k in i * 320 until (i + 1) * 320) sum += x[k] * x[k].toDouble()
+            sqrt(sum / 320).toFloat() + 1e-9f
+        }
+        val top = e.sortedArray()[(0.95 * (n - 1)).toInt()]
+        val d = FloatArray(n) { (20 * log10(e[it] / top) + 24).coerceIn(0f, 24f) }
+        return FloatArray(n) { 0.25f * d[max(it - 1, 0)] + 0.5f * d[it] + 0.25f * d[min(it + 1, n - 1)] }
+    }
+
+    // How well the rhythm of got sits on that of ref (curves), and how much longer it took: both the loudness and the
+    // moments where a sound begins, at the best tempo and offset. Sung with Ren's rhythm, or loosely so: 0.74 to 0.9;
+    // only said: 0.3 to 0.6. Words do not matter, nor how late the car's speakers are.
+    fun sway(ref: FloatArray, got: FloatArray): Pair<Float, Float> {
+        var best = -1f
+        var tempo = 1f
+        if (ref.size < 10 || got.size < 10) return 0f to 1f
+        val begins = starts(got)
+        val from = starts(ref)
+        for (k in -9..9) {
+            val s = exp(k / 9.0 * ln(1.45)).toFloat()
+            val m = (ref.size * s).toInt()
+            fun scaled(x: FloatArray) = centred(FloatArray(m) { i ->
+                val at = min(i / s, x.size - 1f)
+                val j = min(at.toInt(), x.size - 2)
+                x[j] + (x[j + 1] - x[j]) * (at - j)
+            })
+            val a = scaled(ref)
+            val b = scaled(from)
+            for (o in -15..max(got.size - m, 0) + 15) {
+                if (min(o + m, got.size) - max(o, 0) < 0.7f * m) continue
+                val c = (alike(a, got, o) + alike(b, begins, o)) / 2
+                if (c > best) {
+                    best = c
+                    tempo = s
+                }
+            }
+        }
+        return best to tempo
+    }
+
+    private fun starts(x: FloatArray): FloatArray {
+        val o = FloatArray(x.size) { if (it == 0 || it == x.size - 1) 0f else max(x[it + 1] - x[it - 1], 0f) }
+        val w = FloatArray(9) { exp(-0.5 * ((it - 4) / 1.6) * ((it - 4) / 1.6)).toFloat() }
+        val sum = w.sum()
+        return FloatArray(x.size) { i -> w.indices.sumOf { k -> (w[k] * o.getOrElse(i + k - 4) { 0f }).toDouble() }.toFloat() / sum }
+    }
+
+    private fun centred(x: FloatArray): FloatArray {
+        val mean = x.average().toFloat()
+        val y = FloatArray(x.size) { x[it] - mean }
+        val size = sqrt(y.sumOf { (it * it).toDouble() }).toFloat() + 1e-9f
+        return FloatArray(x.size) { y[it] / size }
+    }
+
+    // a: centred, of size 1; the part of b that begins at o.
+    private fun alike(a: FloatArray, b: FloatArray, o: Int): Float {
+        var sum = 0f
+        var squares = 0f
+        var both = 0f
+        for (i in a.indices) {
+            val x = if (i + o in b.indices) b[i + o] else 0f
+            sum += x
+            squares += x * x
+            both += x * a[i]
+        }
+        return both / (sqrt(max(squares - sum * sum / a.size, 0f)) + 1e-9f)
     }
 
     // The meaning, in English: one of its words, or something that sounds much like one (road noise clips short words).
