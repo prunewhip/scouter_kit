@@ -51,8 +51,9 @@ if [ -n "${KIRI_EAR:-}" ]; then
   put silero_vad.onnx kiri
 fi
 until_log() { for _ in $(seq "$2"); do adb logcat -d -s scouter | grep -q "$1" && return 0; sleep 1; done; echo "not in the log after $2 s: $1"; return 1; }
-# The emulator's launcher, starved while the ear reads, can put up "isn't responding" over the app: it goes first.
-tap() { adb shell am force-stop com.google.android.apps.nexuslauncher > /dev/null 2>&1; adb shell input tap $((W * $1 / 100)) $((H * $2 / 100)); }
+tap() { adb shell input tap $((W * $1 / 100)) $((H * $2 / 100)); }
+# The emulator's launcher, starved while the ear reads, can put up "isn't responding" over the app: it goes, just before the sheets.
+unstick() { adb shell am force-stop com.google.android.apps.nexuslauncher > /dev/null 2>&1; }
 open_ --ei tab 5
 shot 16-kiri-a-rules 4
 adb shell input keyevent KEYCODE_BACK
@@ -148,13 +149,13 @@ fi
 adb shell am start -W -n "$KIRI" --ei test 0 > /dev/null
 shot 16-kiri-l-test 12
 adb shell input keyevent KEYCODE_MEDIA_PAUSE
-tap 66 94
+unstick; tap 66 94
 shot 16-kiri-l-grades 3
 scroll
 shot 16-kiri-l-grades-b 1
 adb shell input keyevent KEYCODE_BACK
 sleep 1
-tap 43 94
+unstick; tap 43 94
 shot 16-kiri-k-stories 3
 scroll
 shot 16-kiri-k-stories-b 1

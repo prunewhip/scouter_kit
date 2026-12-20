@@ -990,11 +990,11 @@ class KiriPace(context: Context, private val ink: Int, private val red: Int, pri
 
     override fun onDraw(c: Canvas) {
         val d = resources.displayMetrics.density
-        val top = 6 * d
-        val bottom = height - 2 * d
-        val right = width - 3 * d
+        val top = 18 * d // room for the "anime" label above its line
+        val bottom = height - 6 * d // and for the dots at nought
+        val right = width - 6 * d
         val span = max(to - from, 1L).toFloat()
-        fun x(day: Long) = 2 * d + (right - 2 * d) * ((day - from) / span).coerceIn(0f, 1f)
+        fun x(day: Long) = 6 * d + (right - 6 * d) * ((day - from) / span).coerceIn(0f, 1f)
         fun y(n: Int) = bottom - (bottom - top) * kotlin.math.sqrt(n.coerceIn(0, goal) / goal.toFloat())
         p.style = Paint.Style.FILL
         p.textSize = 11 * d
