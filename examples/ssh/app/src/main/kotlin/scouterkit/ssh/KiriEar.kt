@@ -36,8 +36,11 @@ class KiriEar(c: Context) : Transcriber {
     @Synchronized
     override fun text(samples: FloatArray): String {
         if (closed) return ""
+        val from = android.os.SystemClock.elapsedRealtime()
         val x = calm(samples)
-        return listOf(read(FloatArray(4800) + x + FloatArray(4800)), read(x)).filter { it.isNotEmpty() }.distinct().joinToString("\n")
+        val t = listOf(read(FloatArray(4800) + x + FloatArray(4800)), read(x)).filter { it.isNotEmpty() }.distinct().joinToString("\n")
+        android.util.Log.i(ScouterService.TAG, "kiri: ${samples.size / 16} ms of speech read in ${android.os.SystemClock.elapsedRealtime() - from} ms")
+        return t
     }
 
     // The road's rumble out: everything below 250 Hz, gently, twice.

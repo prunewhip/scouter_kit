@@ -1,7 +1,7 @@
 #!/bin/bash
 # Vox's screens as PNGs, from an Android emulator (CI) or a phone over adb: the emulated flavour's debug APK (two
 # emulated arms inside the app, no glasses), its session started, each tab from the top and scrolled twice, then the
-# Settings screen. Fails (exit 3) when the app crashed on the way: every screen is also a crash test.
+# Settings screen. Fails (exit 3; 4: wrong grades) when the app crashed on the way: every screen is also a crash test.
 # Usage: tools/tour.sh APK OUTDIR [SERIAL]   (the debug build: it takes the test intents "tab", "open")
 set -u
 APK=$1
@@ -66,9 +66,9 @@ sleep 3
 adb shell input keyevent KEYCODE_MEDIA_NEXT
 adb shell input keyevent KEYCODE_MEDIA_NEXT
 shot 16-kiri-e-scene 14
-judged() { for _ in $(seq 90); do [ "$(graded)" -gt "$1" ] && return 0; sleep 0.5; done; echo "not graded in time"; return 1; }
+judged() { for _ in $(seq 200); do [ "$(graded)" -gt "$1" ] && return 0; sleep 1; done; echo "not graded in time"; return 1; }
 if [ -n "${KIRI_EAR:-}" ] && until_log "kiri: the ear is ready" 90; then
-  for how in right wrong right; do
+  for how in wrong right; do # the model is slow under the ARM translation: over a minute for a phrase
     adb shell am start -W -n "$KIRI" --es say "$how" > /dev/null
     n=$(graded)
     adb shell input keyevent KEYCODE_MEDIA_NEXT
@@ -114,5 +114,11 @@ if grep -A 2 "FATAL EXCEPTION" "$OUT/logcat.txt" | grep -q "Process: $PKG" || gr
   echo "the app crashed: $OUT/crash.txt"
   sed -n '1,40p' "$OUT/crash.txt"
   exit 3
+fi
+# The grades: the wrong line twice (one more try, then on), then the right one.
+if [ -n "${KIRI_EAR:-}" ]; then
+  for want in "1 stars, try 1" "1 stars, try 2" "3 stars, try 1" "drive 1 finished"; do
+    grep -q "kiri: .*$want" "$OUT/vox.txt" || { echo "Radio Kiri: not in the log: $want"; grep "kiri: " "$OUT/vox.txt"; exit 4; }
+  done
 fi
 echo "tour: $(ls "$OUT"/*.png | wc -l) screens, no crash"
