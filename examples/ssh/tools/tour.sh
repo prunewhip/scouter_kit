@@ -41,7 +41,17 @@ for o in tv podcasts; do # Settings' first two rows
   adb shell input keyevent KEYCODE_BACK
 done
 # The Japanese tab: the rules (shown by themselves the first time), the page, its sheets; then Radio Kiri under its own
-# icon: a lesson, Back, two Nexts (the next scene), on to its end (it stops by itself), the sheets, the lesson again, paused.
+# icon: a lesson, Back, two Nexts (the next scene), the phrase said (Next) right and wrong and graded, on to its end (it
+# stops by itself), the sheets, the lesson again, paused. The grading needs KIRI_EAR, a folder with the speech model's
+# files (model.int8.onnx, tokens.txt, silero_vad.onnx); the voice is the book's own (the "say" test intent).
+put() { adb push -q "$KIRI_EAR/$1" "/data/local/tmp/$1" > /dev/null && adb shell "cat /data/local/tmp/$1 | run-as $PKG sh -c 'mkdir -p files/voice/$2 && cat > files/voice/$2/$1'; rm /data/local/tmp/$1"; }
+if [ -n "${KIRI_EAR:-}" ]; then
+  put model.int8.onnx sensevoice
+  put tokens.txt sensevoice
+  put silero_vad.onnx kiri
+fi
+until_log() { for _ in $(seq "$2"); do adb logcat -d -s scouter | grep -q "$1" && return 0; sleep 1; done; echo "not in the log after $2 s: $1"; return 1; }
+graded() { adb logcat -d -s scouter | grep -c "kiri: said"; }
 tap() { adb shell input tap $((W * $1 / 100)) $((H * $2 / 100)); }
 open_ --ei tab 5
 shot 16-kiri-a-rules 4
@@ -56,6 +66,17 @@ sleep 3
 adb shell input keyevent KEYCODE_MEDIA_NEXT
 adb shell input keyevent KEYCODE_MEDIA_NEXT
 shot 16-kiri-e-scene 14
+if [ -n "${KIRI_EAR:-}" ] && until_log "kiri: the ear is ready" 90; then
+  for how in right wrong; do
+    adb shell am start -W -n "$KIRI" --es say "$how" > /dev/null
+    n=$(graded)
+    adb shell input keyevent KEYCODE_MEDIA_NEXT
+    shot "16-kiri-e-say-$how-a" 1
+    for _ in $(seq 40); do [ "$(graded)" -gt "$n" ] && break; sleep 0.5; done
+    shot "16-kiri-e-say-$how-b" 0
+    shot "16-kiri-e-say-$how-c" 12
+  done
+fi
 for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
   adb shell "input keyevent KEYCODE_MEDIA_NEXT; input keyevent KEYCODE_MEDIA_NEXT"
   sleep 1

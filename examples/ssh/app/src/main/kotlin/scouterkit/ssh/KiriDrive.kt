@@ -35,9 +35,9 @@ object KiriBook {
         val read get() = sounds.replace(", ", "-")
     }
 
-    // over: the phrase this one contains (that one rests once this is learned). note: the explanation to read.
+    // means: the English words that count as each piece's meaning. over: the phrase this one contains (that one rests once this is learned). note: the explanation to read.
     class Phrase(val key: String, val ja: String, val romaji: String, val en: String, val sixteenths: Int, val parts: List<Part>,
-                 val sits: List<Pair<String, String>>, val yells: List<String>, val remind: String, val note: String, val over: String?) {
+                 val sits: List<Pair<String, String>>, val yells: List<String>, val remind: String, val note: String, val over: String?, val means: List<List<String>>) {
         val read get() = parts.joinToString(" ") { it.read }
     }
 
@@ -108,7 +108,7 @@ object KiriBook {
             Phrase(k, p.getString("ja"), p.getString("ro"), p.getString("en"), (0 until beats.length()).sumOf { beats.getInt(it) },
                 p.getJSONArray("parts").rows { Part(getString(0), getString(1), getString(2), getString(3), getString(4)) },
                 p.getJSONArray("sits").rows { getString(0) to getString(1) }, p.getJSONArray("yell").strings(), p.getString("remind"),
-                p.getString("note"), p.optString("over").ifEmpty { null })
+                p.getString("note"), p.optString("over").ifEmpty { null }, p.getJSONArray("means").rows { strings() })
         }
         reels = b.getJSONArray("reels").strings()
         spin = b.getJSONObject("spin").map { getString(it) }
@@ -123,7 +123,8 @@ object KiriBook {
 
 // What the player has heard, on which days, and what Back and Next said about it. One small file.
 object KiriState {
-    class Phrase(val days: Map<String, Int>, val back: Int, val next: Int) {
+    // tries, good, best: said out loud and graded (best: the stars, 1 to 3).
+    class Phrase(val days: Map<String, Int>, val back: Int, val next: Int, val tries: Int, val good: Int, val best: Int) {
         val times get() = days.values.sum()
     }
 
@@ -230,7 +231,7 @@ object KiriState {
     fun phrase(key: String): Phrase? {
         val p = obj(j, "phrases").optJSONObject(key) ?: return null
         val d = p.optJSONObject("days") ?: JSONObject()
-        return Phrase(d.keys().asSequence().associateWith { d.getInt(it) }, p.optInt("back"), p.optInt("next"))
+        return Phrase(d.keys().asSequence().associateWith { d.getInt(it) }, p.optInt("back"), p.optInt("next"), p.optInt("tries"), p.optInt("good"), p.optInt("best"))
     }
 
     @Synchronized
@@ -262,6 +263,27 @@ object KiriState {
         version++
     }
 
+    // Said and graded: show is the phrase ("wait") or the piece ("wait/1"), stars 0 (nothing heard) to 3.
+    @Synchronized
+    fun spoke(show: String, stars: Int) {
+        val p = phraseJson(show.substringBefore('/'))
+        val x = obj(obj(j, "pieces"), show)
+        for (o in listOf(p, x)) {
+            o.put("tries", o.optInt("tries") + 1)
+            if (stars >= 2) o.put("good", o.optInt("good") + 1)
+        }
+        p.put("best", max(p.optInt("best"), stars))
+        version++
+        save()
+    }
+
+    // The piece of a phrase that goes wrong most when it is said; null: none does.
+    @Synchronized
+    fun weak(key: String, pieces: Int): Int? = (0 until pieces).mapNotNull { i ->
+        val x = obj(j, "pieces").optJSONObject("$key/$i") ?: return@mapNotNull null
+        i to (x.optInt("good") + 1f) / (x.optInt("tries") + 2f)
+    }.filter { it.second < 0.5f }.minByOrNull { it.second }?.first
+
     @Synchronized
     fun won(prize: String) {
         if (prize in prizes) return
@@ -292,8 +314,9 @@ object KiriState {
     }
 }
 
-// lesson: which one, or PRACTICE. last: the show stops after it.
-class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = System.nanoTime()) {
+// lesson: which one, or PRACTICE. last: the show stops after it. host, aside: not a drive but a moment away from one
+// (the player says something, the cat answers): the mixer plays it like any other, then goes back to the host.
+class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = System.nanoTime(), val host: KiriDrive? = null, aside: (KiriDrive.() -> Unit)? = null) {
     class Event(val at: Double, val sound: KiriSound, val gain: Float, val pan: Float, val voice: Boolean) {
         val from = (at * KiriBook.RATE).toLong()
         val to = from + (sound.seconds * KiriBook.RATE).toLong() + 2400
@@ -302,6 +325,14 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
     // key: a phrase said here. show: the phrase ("wait") or the piece ("wait/1") to put on the screen. mode: what you
     // do meanwhile.
     class Cue(val at: Double, val who: String, val text: String, val key: String?, val show: String?, val mode: Int)
+
+    // What the player is to say: show, a phrase or a piece; mode, what kind of question it answers; line, the line the
+    // drive goes on with afterwards (the answer); first, for "which one": it is the first.
+    class Ask(val show: String, val mode: Int, val line: Int, val first: Boolean) {
+        val key get() = show.substringBefore('/')
+        val piece get() = show.substringAfter('/', "").toIntOrNull()
+    }
+
     class Turn(val at: Double, val layers: Map<String, Float>, val fade: Double)
     class Fire(val at: Double, val level: Float)
 
@@ -321,6 +352,12 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
     var prize: String? = null
         private set
     @Volatile var counted = false // KiriState has it
+    @Volatile var over = false // an aside: played to its end
+    @Volatile var reviewed = false // the cat has said how the speaking went
+    @Volatile var asked = 0 // said out loud and graded in this drive
+    @Volatile var good = 0
+    var signOff = -1.0 // where the last line begins
+        private set
     var missing = 0 // lines the book has no sound for (a check looks at this)
         private set
     val seconds: Double
@@ -328,12 +365,30 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
     private var t = 0.0
     private var run = 0
     private val sits = HashMap<String, ArrayDeque<Pair<String, String>>>()
+    private val hard = HashSet<String>()
     private val known: List<String>
 
     init {
+        if (aside != null) {
+            known = emptyList()
+            aside(this)
+        } else {
+            known = knownNow()
+            whole()
+        }
+        seconds = t + if (aside != null) 0.05 else 1.6 * BEAT
+        events.sortBy { it.from }
+        cues.sortBy { it.at }
+        turns.sortBy { it.at }
+    }
+
+    private fun knownNow(): List<String> {
         val met = book.lessons.take(if (lesson >= 0) lesson else max(KiriState.lessons, 1)).map { it.key }
         val inside = met.mapNotNull { book.phrases.getValue(it).over }
-        known = met.filter { it !in inside }
+        return met.filter { it !in inside }
+    }
+
+    private fun whole() {
         scene("sneak", 0.0, 1.2)
         cue("snd", STATION)
         fx("tune_in", gain = 0.8f)
@@ -343,10 +398,6 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
         snap(BEAT)
         scene("off", t, 1.5 * BEAT)
         fx("lift", t, 0.6f)
-        seconds = t + 1.6 * BEAT
-        events.sortBy { it.from }
-        cues.sortBy { it.at }
-        turns.sortBy { it.at }
     }
 
     // ---- time
@@ -490,9 +541,11 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
         cat(pick(book.say.getValue(if (first) "first" else "second")), "$key/$i")
     }
 
+    // One piece: the one that went wrong when it was said, once; else any.
     private fun ask(key: String) {
-        val i = rng.nextInt(phrase(key).parts.size)
-        if (rng.nextBoolean()) mean(key, i) else how(key, i)
+        val weak = KiriState.weak(key, phrase(key).parts.size)?.takeIf { hard.add("$key/$it") }
+        val i = weak ?: rng.nextInt(phrase(key).parts.size)
+        if (weak == null && rng.nextBoolean()) mean(key, i) else how(key, i)
     }
 
     // Something happens, you say the phrase, then Ren does. Never the same one twice in a drive.
@@ -690,7 +743,10 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
         cat(got.says)
     }
 
-    private fun end() = one(if (last) "enough" else "more")
+    private fun end() {
+        signOff = t
+        one(if (last) "enough" else "more")
+    }
 
     // ---- a lesson, step by step
 
@@ -763,8 +819,58 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
         return i
     }
 
+    // What there is to say at line i: the question's answer, or the phrase last heard. Null: nothing yet.
+    fun askAt(i: Int): Ask? {
+        val c = cues.getOrNull(i) ?: return null
+        val end = cues.size - 1
+        if (c.mode !in listOf(LISTEN, ALONG, TAP) || c.text == YOURS || cues.getOrNull(i + 1)?.text == YOURS) {
+            val g = (i..min(i + 3, end)).firstOrNull { cues[it].text == YOURS || it > i && cues[it].key != null }
+            val show = g?.let { cues[it].show }
+            if (g != null && show != null) {
+                val line = if (cues[g].text == YOURS) min(g + 1, end) else g
+                return Ask(show, cues[g].mode, line, cues[line].text in book.say["first"].orEmpty())
+            }
+        }
+        val show = (i downTo max(i - 12, 0)).firstNotNullOfOrNull { cues[it].show } ?: return null
+        return Ask(show, TURN, if (c.who == "ren") min(i + 1, end) else i, false)
+    }
+
     companion object {
         const val PRACTICE = -1
+
+        // Quiet, for the player to speak in; the bell once the microphone hears (live).
+        fun listening(host: KiriDrive, ask: Ask, live: Boolean) = KiriDrive(host.n, host.lesson, host.last, host = host) {
+            cue("snd", if (live) EAR else SOON, show = ask.show, mode = SPEAK)
+            fx(if (live) "cue" else "tick", 0.02, 0.8f)
+            t = 40.0
+        }
+
+        // The cat's answer. stars: 3 and 2 good, 1 close, 0 nothing heard; below: pool says why. combo: good ones in a
+        // row before it. again: the phrase once more, slowly (its hard piece first), as the player has another try.
+        fun answer(host: KiriDrive, ask: Ask, stars: Int, pool: String, combo: Int, again: Boolean, hard: Int?) = KiriDrive(host.n, host.lesson, host.last, host = host) {
+            scene("sneak", 0.0, 0.4)
+            cue("snd", GRADED, show = ask.show, mode = GRADE)
+            if (stars >= 2) {
+                run = combo
+                yes(0.02)
+                if (stars == 3) fx("coins", 2 * SIX, 0.6f)
+                t = BEAT
+            }
+            cat(pick(book.say.getValue(pool)), ask.show, GRADE)
+            if (again) {
+                val i = ask.piece ?: hard
+                if (i != null) part(ask.key, i, "0.8")
+                if (ask.piece == null) say(ask.key, "0.8")
+                t += 0.35 // the car's Bluetooth is late: the last of it is out before Vox listens
+            }
+        }
+
+        // Before the last line: how the speaking went.
+        fun review(host: KiriDrive) = KiriDrive(host.n, host.lesson, host.last, host = host) {
+            scene("sneak", 0.0, 0.1)
+            val g = host.good
+            cat(pick(book.say.getValue(if (g >= host.asked) "spoke_all" else if (2 * g >= host.asked) "spoke_most" else "spoke_some")))
+        }
 
         const val LISTEN = 0
         const val ALONG = 1 // say it with Ren
@@ -774,6 +880,8 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
         const val HOW = 5 // how do you say this?
         const val WHICH = 6 // which of the two is it?
         const val TAP = 7 // tapped out, sound by sound
+        const val SPEAK = 8 // Vox listens to what is said
+        const val GRADE = 9 // and the cat says how it was
 
         const val STATION = "the station"
         const val BELL = "the bell"
@@ -782,6 +890,9 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
         const val JACKPOT = "jackpot"
         const val LANTERN = "a lantern lights"
         const val CAPSULE = "the capsule"
+        const val SOON = "the ear opens"
+        const val EAR = "listening"
+        const val GRADED = "the grade"
         private const val BEAT = KiriBook.BEAT
         private const val BAR = KiriBook.BAR
         private const val SIX = KiriBook.SIX

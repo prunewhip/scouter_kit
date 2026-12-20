@@ -1,6 +1,7 @@
 package scouterkit.ssh
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 
@@ -8,6 +9,7 @@ import android.os.Bundle
 class KiriActivity : Activity() {
     companion object {
         const val PLAY = "play" // started with this extra: the drive begins at once
+        private const val SAY = "say" // a debug build: what its microphone hears from now on: "right", "wrong", or "" for the real one
     }
 
     private lateinit var page: KiriPage
@@ -27,10 +29,19 @@ class KiriActivity : Activity() {
     }
 
     private fun startIfAsked(i: Intent?) {
+        if (BuildConfig.DEBUG) i?.getStringExtra(SAY)?.let { how ->
+            KiriPlayer.testMic = if (how.isEmpty()) null else ({ c, show -> testLine(c, show, how == "right") })
+        }
         if (i?.getBooleanExtra(PLAY, false) != true) return
         i.removeExtra(PLAY)
         page.back()
         KiriPlayer.play(this)
+    }
+
+    private fun testLine(c: Context, show: String, right: Boolean): Mic {
+        val p = KiriBook.phrases.getValue(show.substringBefore('/'))
+        val ja = show.substringAfter('/', "").toIntOrNull()?.let { p.parts[it].ja + "。" } ?: p.ja
+        return KiriPlayer.lineMic(c, if (right) "ren${KiriState.voice}|1.0|$ja" else "cat|1.0|Cat!")
     }
 
     override fun onResume() {

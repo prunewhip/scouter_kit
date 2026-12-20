@@ -28,6 +28,15 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  kiri-sounds: # how near a beginner's Japanese is, against the scores it was tuned with (no Android needed)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - working-directory: examples/ssh
+        run: |
+          kotlinc app/src/main/kotlin/scouterkit/ssh/KiriSounds.kt tools/kiri_sounds_test.kt -include-runtime -d "$RUNNER_TEMP/t.jar"
+          java -jar "$RUNNER_TEMP/t.jar"
+
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -202,6 +211,17 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+      - name: Radio Kiri's ear, as the app downloads it (checked by SHA-256)
+        run: |
+          mkdir -p "$RUNNER_TEMP/ear" && cd "$RUNNER_TEMP/ear"
+          sv=https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/2365baeacb507f821a0c8120fcee3d484dba7a07
+          curl -sSfL --retry 4 -o model.int8.onnx "$sv/model.int8.onnx"
+          curl -sSfL --retry 4 -o tokens.txt "$sv/tokens.txt"
+          curl -sSfL --retry 4 -o silero_vad.onnx https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx
+          printf '%s  %s\n' c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51 model.int8.onnx \
+            f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc tokens.txt \
+            9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6 silero_vad.onnx | sha256sum -c
+          echo "KIRI_EAR=$RUNNER_TEMP/ear" >> "$GITHUB_ENV"
       - name: The tour (Android 14, x86_64 with ARM translation, Pixel 6)
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
