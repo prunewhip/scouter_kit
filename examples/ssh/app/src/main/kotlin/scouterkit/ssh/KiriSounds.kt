@@ -29,7 +29,8 @@ object KiriSounds {
         "待 ma 少 Co 々 Co 大 tai 丈 Co 夫 pu 申 mo 訳 wake 一 iCi 度 to 願 neka 致 ita 御 o 下 kuta 座 sa 著 Co 書 Co 情 Co 住 Cu 所 Co 体 tai " +
         "調 Co 台 tai 打 ta 段 ta 前 mae 日 ni 他 ta 言 i 回 kai 条 Co 道 to 早 haya 使 sai 町 maCi 街 maCi 正 Co 小 Co 将 Co 賞 Co 証 Co 章 Co " +
         "上 Co 畏 kaCiko 達 ta 成 se 多 ta " +
-        "困 koma 貸 ka 菓 ka 歌 ka 歳 sai 災 sai 才 sai 財 sai 在 sai 際 sai 愛 ito 帽 po 負 ma 消 Co 勝 Co 者 Ca 東 to 療 ryo 五 ko 第 tai 同 to 女 Co 時 Ci 感 kan"
+        "困 koma 貸 ka 菓 ka 歌 ka 歳 sai 災 sai 才 sai 財 sai 在 sai 際 sai 愛 ito 帽 po 負 ma 消 Co 勝 Co 者 Ca 東 to 療 ryo 五 ko 第 tai 同 to 女 Co 時 Ci 感 kan " +
+        "猫 neko 根 ne 魚 sakana 肴 sakana 坂 saka 中 naka 食 ta 美 o 味 i 客 kyaku 脚 kyaku 様 sama 侍 samurai 寒 samu 来 ki 着 ki 切 ki 聞 ki 茶 Ca 飲 no 呑 no 熱 asu 暑 asu 厚 asu 水 misu 見 mi 安 an 心 Cin 信 Cin 居 i 有 a 今 ima"
     private val kana: Map<Char, String> = KANA.split(" ").chunked(2).associate { it[0][0] to it[1] }
 
     // English spelling to the same rough sounds, in this order. C: sh, ch and j, all one.

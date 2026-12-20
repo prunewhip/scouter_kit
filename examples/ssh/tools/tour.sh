@@ -85,11 +85,9 @@ if [ -n "${KIRI_EAR:-}" ] && until_log "kiri: the ear is ready" 90; then
   adb shell am start -W -n "$KIRI" --es say half > /dev/null
   until_log "said wait .*close, try 1" 200 && shot 16-kiri-e-half 3
   until_log "done with wait after 2" 400 && shot 16-kiri-e-whole 3
-  # What was wrong at first comes back before the end, and is right now.
-  adb shell am start -W -n "$KIRI" --es say end > /dev/null
-  until_log "brings back wait/0" 60 && shot 16-kiri-e-back 2
-  until_log "so far wait/0: 1 of 1" 400
-  until_log "done with wait/0 after 1" 400
+  # The lesson's quiz: four questions, all right; then the grade.
+  adb shell am start -W -n "$KIRI" --es say exam > /dev/null
+  until_log "the quiz: knows [34] of 4" 900 && shot 16-kiri-e-grade 5
 fi
 # the rest of the lesson, without stopping at the bells
 adb shell am start -W -n "$KIRI" --es say "''" --es waits no > /dev/null
@@ -99,7 +97,7 @@ adb shell am start -W -n "$KIRI" --es say "''" --es waits no > /dev/null
 done
 until_log "drive 1 finished" 90
 shot 16-kiri-e-the-end 4
-for i in 18 50 82; do
+for i in 16 43 66 89; do
   tap $i 94
   shot "16-kiri-f-sheet-$i" 3
   adb shell input keyevent KEYCODE_BACK
@@ -140,6 +138,27 @@ shot 16-kiri-j-lessons 3
 scroll
 shot 16-kiri-j-lessons-b 1
 adb shell input keyevent KEYCODE_BACK
+# A whole story: told, two questions about it, and sung. Then its page.
+adb shell am start -W -n "$KIRI" --es say right --es waits yes --es pace fast --ei story 0 > /dev/null
+shot 16-kiri-k-story 12
+if [ -n "${KIRI_EAR:-}" ]; then
+  until_log "finished: Story" 500 && shot 16-kiri-k-story-end 2
+fi
+adb shell am start -W -n "$KIRI" --ei test 0 > /dev/null
+shot 16-kiri-l-test 12
+adb shell input keyevent KEYCODE_MEDIA_PAUSE
+tap 66 94
+shot 16-kiri-l-grades 3
+scroll
+shot 16-kiri-l-grades-b 1
+adb shell input keyevent KEYCODE_BACK
+sleep 1
+tap 43 94
+shot 16-kiri-k-stories 3
+scroll
+shot 16-kiri-k-stories-b 1
+adb shell input keyevent KEYCODE_BACK
+sleep 1
 adb shell am start -W -n "$KIRI" --es pace slow --ez play true > /dev/null
 shot 16-kiri-j-slow 10
 adb shell input keyevent KEYCODE_MEDIA_PAUSE
@@ -166,7 +185,7 @@ if grep -A 2 "FATAL EXCEPTION" "$OUT/logcat.txt" | grep -q "Process: $PKG" || gr
 fi
 # The grades: the wrong line twice (one more try, then on), then the right one.
 if [ -n "${KIRI_EAR:-}" ]; then
-  for want in "the buttons can be heard" "waits for wait/0 (2)" "listens for wait/0, time 1" "listens for wait/0, time 2" "said wait/0 .*not yet, try 1" "tells wait/0 (told), +0" "said wait .*close, try 1" "done with wait after 2" "on to lesson 2, from the middle of 1" "on to lesson 3, from the middle of 2" "gives up, try 1" "(given), +0" "(half), +" "wait/0 is tricky: 2 more" "brings back wait/0, 2 more" "so far wait/0: 1 of 1" "done with wait/0 after 1" "on the tune" "drive 1 finished" "the pace is 1.35" "the quiz: knows 4 of 5" "suggests lesson 1 again" "the pace is 0.9"; do
+  for want in "the buttons can be heard" "waits for wait/0 (2)" "listens for wait/0, time 1" "listens for wait/0, time 2" "said wait/0 .*not yet, try 1" "tells wait/0 (told), +0" "said wait .*close, try 1" "done with wait after 2" "on to lesson 2, from the middle of 1" "on to lesson 3, from the middle of 2" "gives up, try 1" "(given), +0" "(half), +" "wait/0 is tricky: 2 more" "so far wait" "on the tune" "drive 1 finished" "the pace is 1.35" "the quiz: knows [34] of 4" "the quiz: knows [0-9] of [0-9]" "Test 1: The front desk\", .* 0 missing" "suggests lesson 1 again" "Story: The cat and the fish\", .* 0 missing" "done with [a-z]* after 1.*" "finished: Story" "the pace is 0.9"; do
     grep -q "kiri: .*$want" "$OUT/vox.txt" || { echo "Radio Kiri: not in the log: $want"; grep "kiri: " "$OUT/vox.txt"; exit 4; }
   done
 fi

@@ -10,6 +10,8 @@ import android.view.KeyEvent
 class KiriActivity : Activity() {
     companion object {
         const val PLAY = "play" // started with this extra: the drive begins at once
+        private const val TEST = "test" // a debug build: the test of this part
+        private const val STORY = "story" // a debug build: this story, all of it
         private const val QUIZ = "quiz" // a debug build: the big quiz, over so many lessons
         private const val WHEEL = "wheel" // a debug build: "next", "back", or "lesson" (Next, three times quickly)
         private const val WAITS = "waits" // a debug build: yes or no, stops at the bells
@@ -44,8 +46,9 @@ class KiriActivity : Activity() {
                 testLine(c, show, mode, now)
             })
             if (how == "wrong" || how == "half") KiriPlayer.testTurn(how == "half")
-            KiriPlayer.testLive = how == "end"
+            KiriPlayer.testLive = how == "end" || how == "exam"
             if (how == "end") KiriPlayer.testEnd()
+            if (how == "exam") KiriPlayer.testQuiz()
         }
         // A button of the wheel, sent the way Android's Bluetooth does: with the time 0. Nothing is said to it.
         if (BuildConfig.DEBUG) i?.getStringExtra(WHEEL)?.let { what ->
@@ -66,6 +69,11 @@ class KiriActivity : Activity() {
             KiriState.pretend(it)
             KiriPlayer.quiz(this)
         }
+        if (BuildConfig.DEBUG) i?.getIntExtra(STORY, -1)?.takeIf { it >= 0 }?.let { n -> // all its lines are known
+            KiriState.pretend(KiriBook.stories[n].keys.maxOf { k -> KiriBook.lessons.indexOfFirst { it.key == k } } + 1)
+            KiriPlayer.story(this, n)
+        }
+        if (BuildConfig.DEBUG) i?.getIntExtra(TEST, -1)?.takeIf { it >= 0 }?.let { KiriPlayer.test(this, it) }
         if (i?.getBooleanExtra(PLAY, false) != true) return
         i.removeExtra(PLAY)
         page.back()
@@ -73,7 +81,7 @@ class KiriActivity : Activity() {
     }
 
     // how: "wrong" says something else the first time, "half" only the first piece of a phrase; then it is said right.
-    // "end": right, and from the end of the drive on.
+    // "end": right, and from the end of the drive on. "exam": right, and from the lesson's quiz on.
     private fun testLine(c: Context, show: String, mode: Int, how: String): Mic {
         val p = KiriBook.phrases.getValue(show.substringBefore('/'))
         val i = show.substringAfter('/', "").toIntOrNull() ?: if (how == "half") 0 else null
