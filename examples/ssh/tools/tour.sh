@@ -94,6 +94,25 @@ adb shell input keyevent KEYCODE_MEDIA_PREVIOUS
 shot 16-kiri-g-again 12
 adb shell input keyevent KEYCODE_MEDIA_PAUSE
 shot 16-kiri-g-paused 1
+# The big quiz over two lessons, quickly and without a button: every answer right; then what it found, and the points.
+adb shell am start -W -n "$KIRI" --es say right --es pace fast --ei quiz 2 > /dev/null
+shot 16-kiri-i-quiz-a 12
+if [ -n "${KIRI_EAR:-}" ]; then
+  until_log "the quiz: knows" 600
+  shot 16-kiri-i-quiz-b 4
+  shot 16-kiri-i-quiz-c 4
+  shot 16-kiri-i-quiz-d 40
+fi
+tap 12 8
+shot 16-kiri-j-points 3
+adb shell input keyevent KEYCODE_BACK
+sleep 1
+tap 18 94
+shot 16-kiri-j-lessons 3
+adb shell input keyevent KEYCODE_BACK
+adb shell am start -W -n "$KIRI" --es pace slow --ez play true > /dev/null
+shot 16-kiri-j-slow 10
+adb shell input keyevent KEYCODE_MEDIA_PAUSE
 open_ --ei tab 5
 shot 16-kiri-h-tab 3
 open_ --es open settings
@@ -117,7 +136,7 @@ if grep -A 2 "FATAL EXCEPTION" "$OUT/logcat.txt" | grep -q "Process: $PKG" || gr
 fi
 # The grades: the wrong line twice (one more try, then on), then the right one.
 if [ -n "${KIRI_EAR:-}" ]; then
-  for want in "1 stars, try 1" "1 stars, try 2" "3 stars, try 1" "drive 1 finished"; do
+  for want in "1 stars, try 1" "1 stars, try 2" "3 stars, try 1" "drive 1 finished" "the pace is 1.3" "the quiz: knows 2 of 2" "the pace is 0.85"; do
     grep -q "kiri: .*$want" "$OUT/vox.txt" || { echo "Radio Kiri: not in the log: $want"; grep "kiri: " "$OUT/vox.txt"; exit 4; }
   done
 fi
