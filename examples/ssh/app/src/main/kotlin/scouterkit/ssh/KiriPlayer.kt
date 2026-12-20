@@ -592,7 +592,7 @@ object KiriPlayer {
         val my = ++turn
         rings.clear()
         phase().let { swap(KiriDrive.listening(h, a, aim, false, it, it, rings), it) }
-        val l = VoiceListener(e, testLive || e.took in 1..800, false, onPartial = { t -> main.post { soFar(my, t) } },
+        val l = VoiceListener(e.also { it.always = testLive }, true, false, onPartial = { t -> main.post { soFar(my, t) } },
             onPhrase = { t ->
                 val s = e.seconds
                 val c = e.curve

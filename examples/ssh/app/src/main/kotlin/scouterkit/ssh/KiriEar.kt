@@ -34,8 +34,8 @@ class KiriEar(c: Context) : Transcriber {
         private set
     @Volatile var curve = FloatArray(0) // and how loud from moment to moment: its rhythm
         private set
-    @Volatile var took = 0L // ms it needed to read it
-        private set
+    @Volatile private var took = 0L // ms it needed to read it
+    @Volatile var always = false // a debug build's test
 
     // Heard twice, with quiet around it and without: a line for each, as road noise seldom spoils both the same way (the
     // better one counts: 91 to 95% of a beginner's phrases pass at 5 to 10 dB over the road, of one reading 84 to 87%).
@@ -53,7 +53,13 @@ class KiriEar(c: Context) : Transcriber {
     }
 
     @Synchronized
-    override fun partial(samples: FloatArray): String = if (closed) "" else read(calm(samples))
+    override fun partial(samples: FloatArray): String {
+        if (closed || took > SLOW && !always) return "" // a slow phone: the answer itself would come late
+        val from = android.os.SystemClock.elapsedRealtime()
+        val t = read(calm(samples))
+        took = 2 * (android.os.SystemClock.elapsedRealtime() - from) // an answer is read twice
+        return t
+    }
 
     // The road's rumble out: everything below 250 Hz, gently, twice.
     private fun calm(samples: FloatArray): FloatArray {
@@ -91,6 +97,7 @@ class KiriEar(c: Context) : Transcriber {
 
     companion object {
         private const val VAD = "silero_vad.onnx"
+        private const val SLOW = 800L // ms
         private val vad = VoiceModel.parts.filter { it.name == VAD }
         val megabytes = ((ToneModel.bytes + vad.sumOf { it.size }) / 1_000_000).toInt()
 
