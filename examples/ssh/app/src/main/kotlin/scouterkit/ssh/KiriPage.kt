@@ -350,7 +350,7 @@ class KiriPage(private val a: Activity) {
     }
 
     private fun how(): Unit = open("How to play") {
-        val steps = listOf("Tap the lantern" to "One small phrase. About five minutes, then it stops.", "Just listen" to "The cat explains a bit, then asks you a bit.",
+        val steps = listOf("Tap the lantern" to "One small phrase. About three minutes, then it stops.", "Just listen" to "The cat explains a bit, then asks you a bit.",
             "Hear the bell? Your turn" to "Say it out loud. Nobody grades you.", "Missed it? Press Back" to "On your steering wheel. You hear it again. Next skips ahead. After a lesson, Back repeats it and Next starts a new one.")
         for ((i, s) in steps.withIndex()) {
             val row = LinearLayout(a).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
