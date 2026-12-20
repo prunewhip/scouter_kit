@@ -51,7 +51,8 @@ if [ -n "${KIRI_EAR:-}" ]; then
   put silero_vad.onnx kiri
 fi
 until_log() { for _ in $(seq "$2"); do adb logcat -d -s scouter | grep -q "$1" && return 0; sleep 1; done; echo "not in the log after $2 s: $1"; return 1; }
-tap() { adb shell input tap $((W * $1 / 100)) $((H * $2 / 100)); }
+# The emulator's launcher, starved while the ear reads, can put up "isn't responding" over the app: it goes first.
+tap() { adb shell am force-stop com.google.android.apps.nexuslauncher > /dev/null 2>&1; adb shell input tap $((W * $1 / 100)) $((H * $2 / 100)); }
 open_ --ei tab 5
 shot 16-kiri-a-rules 4
 adb shell input keyevent KEYCODE_BACK
@@ -124,7 +125,7 @@ adb shell am start -W -n "$KIRI" --es say quiz --es waits yes --es pace fast --e
 shot 16-kiri-i-quiz-a 12
 if [ -n "${KIRI_EAR:-}" ]; then
   until_log "gives up" 200 && shot 16-kiri-i-quiz-lost 1
-  until_log "the quiz: knows" 900
+  until_log "finished: The big quiz" 900
   shot 16-kiri-i-quiz-b 4
   shot 16-kiri-i-quiz-c 4
   shot 16-kiri-i-quiz-d 40
