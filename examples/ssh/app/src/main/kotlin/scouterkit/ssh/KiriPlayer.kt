@@ -537,7 +537,7 @@ object KiriPlayer {
         // asked for a meaning, or for the first or the second: that counts, and so does the Japanese itself
         val question = a.mode == KiriDrive.MEAN || a.mode == KiriDrive.WHICH
         val answered = when (a.mode) {
-            KiriDrive.MEAN -> KiriSounds.means(p.means.getOrNull(a.piece ?: 0).orEmpty(), t)
+            KiriDrive.MEAN -> KiriSounds.meant(p.means.getOrNull(a.piece ?: 0).orEmpty(), t)
             KiriDrive.WHICH -> KiriSounds.means(if (a.first) listOf("first") else listOf("second", "two"), t) ||
                 a.first && KiriSounds.means(listOf("one"), t) && !KiriSounds.means(listOf("second"), t)
             else -> false

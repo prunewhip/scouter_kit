@@ -119,6 +119,11 @@ fun main() {
             bad++
             println("$words in $heard: not $right")
         }
+    for ((words, heard, right) in listOf(Triple(listOf("please", "plese", "pleas"), "ple", true), Triple(listOf("done", "did", "finished", "past", "over"), "down", true), Triple(listOf("wait", "hold on", "stay"), "please", false), Triple(listOf("please", "plese", "pleas"), "wait", false), Triple(listOf("wait", "hold on", "stay"), "x\nwait", true), Triple(listOf("please", "plese", "pleas"), "turn left in 500 feet", false), Triple(listOf("done", "did", "finished", "past", "over"), "okay", false), Triple(listOf("wait", "hold on", "stay"), "", false)))
+        if (KiriSounds.meant(words, heard) != right) {
+            bad++
+            println("$words meant by $heard: not $right")
+        }
     println("${measured.size} scores, $bad wrong")
     if (bad > 0) exitProcess(1)
 }

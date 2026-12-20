@@ -104,6 +104,12 @@ object KiriSounds {
 
     fun grade(want: String, heard: String) = near(sound(want), sound(heard))
 
+    // The meaning, in English: one of its words, or something that sounds much like one (road noise clips short words).
+    fun meant(words: List<String>, heard: String) = heard.split('\n').any { line ->
+        val got = sound(line)
+        means(words, line) || got.length in 2..14 && words.any { w -> sound(w).let { it.length >= 3 && near(it, got) >= 0.7f } }
+    }
+
     // An English answer: any of the words that count (means, from the book) is enough.
     fun means(words: List<String>, heard: String): Boolean {
         val h = " " + heard.lowercase(Locale.ROOT).replace(Regex("[^\\p{L}' ]"), " ").replace(Regex("\\s+"), " ").trim() + " "
