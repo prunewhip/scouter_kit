@@ -108,6 +108,13 @@ object KiriBook {
     @Volatile var ready = false
         private set
 
+    // The name a piece goes by wherever it is said: the first phrase that has it.
+    fun named(key: String, i: Int): String {
+        val ja = phrases.getValue(key).let { it.parts[it.chunk(i)].ja }
+        for ((k, p) in phrases) for (c in p.chunks) if (p.parts[c].ja == ja) return "$k/$c"
+        return "$key/$i"
+    }
+
     private fun JSONArray.ints() = List(length()) { getInt(it) }
     private fun JSONArray.strings() = List(length()) { getString(it) }
     private fun <T> JSONArray.rows(f: JSONArray.() -> T): List<T> = List(length()) { getJSONArray(it).f() }
@@ -389,9 +396,45 @@ object KiriState {
         save()
     }
 
+    // What goes wrong, until it does not: a phrase ("wait"), a piece ("wait/1"), or with a question mark what that means.
+    // left: in so many drives it has still to be right at the first try; until then it comes back, in the same drive and in
+    // the next ones. miss: how often it went wrong so far; what often did stays for longer.
+    class Tricky(val id: String, val left: Int, val miss: Int)
+
+    @Synchronized
+    fun tricky(): List<Tricky> = obj(j, "tricky").let { t -> t.keys().asSequence().map { k -> t.getJSONObject(k).let { Tricky(k, it.optInt("left"), it.optInt("miss")) } } }
+        .filter { it.left > 0 }.sortedWith(compareByDescending<Tricky> { it.left }.thenByDescending { it.miss }).toList()
+
+    @Synchronized
+    fun left(id: String): Int = obj(j, "tricky").optJSONObject(id)?.optInt("left") ?: 0
+
+    @Synchronized
+    fun missed(id: String): Int {
+        val x = obj(obj(j, "tricky"), id)
+        val miss = x.optInt("miss") + 1
+        val left = min(if (x.optInt("left") > 0) x.optInt("left") + 1 else if (miss > 3) 3 else 2, 3)
+        x.put("miss", miss).put("left", left)
+        version++
+        save()
+        return left
+    }
+
+    // Right at the first try, without help; a drive counts once. How often it still has to be; -1: it was not tricky.
+    @Synchronized
+    fun caught(id: String): Int {
+        val x = obj(j, "tricky").optJSONObject(id)?.takeIf { it.optInt("left") > 0 } ?: return -1
+        x.put("left", x.optInt("left") - 1)
+        version++
+        return x.optInt("left")
+    }
+
+    // All that is tricky about a phrase.
+    @Synchronized
+    fun trouble(p: KiriBook.Phrase): Int = (p.chunks.map { KiriBook.named(p.key, it) } + p.key).sumOf { left(it) + left("$it?") }
+
     // The piece of a phrase that goes wrong most when it is said; null: none does.
     @Synchronized
-    fun weak(key: String, pieces: List<Int>): Int? = pieces.mapNotNull { i ->
+    fun weak(key: String, pieces: List<Int>): Int? = pieces.filter { left(KiriBook.named(key, it)) > 0 }.maxByOrNull { left(KiriBook.named(key, it)) } ?: pieces.mapNotNull { i ->
         val x = obj(j, "pieces").optJSONObject("$key/$i") ?: return@mapNotNull null
         i to (x.optInt("good") + 1f) / (x.optInt("tries") + 2f)
     }.filter { it.second < 0.5f }.minByOrNull { it.second }?.first
@@ -471,6 +514,12 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
     @Volatile var earned = 0 // the points for them
     val average get() = if (asked == 0) 0 else earned / asked
     val moved = HashSet<String>() // phrases whose next day the grades have changed already
+    val pending = LinkedHashMap<String, Double>() // what went wrong, and when: it is asked again in a while
+    val slipped = HashSet<String>() // all that went wrong today
+    val caught = HashSet<String>() // what was right at the first try: it counts once
+    val brought = HashMap<String, Int>() // asked again, so often
+    @Volatile var olds = 0 // from other drives, so many
+    @Volatile var oldAt = 0.0
     val mine = LinkedHashMap<String, Boolean>() // each phrase asked for: was it said from memory?
     @Volatile var deaf = false // the microphone gave nothing
     val results = LinkedHashMap<String, Boolean>() // the big quiz: each phrase answered, and whether it was right
@@ -715,8 +764,9 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
     // One piece: the one that went wrong when it was said, once; else any.
     private fun ask(key: String) {
         val weak = KiriState.weak(key, phrase(key).chunks)?.takeIf { hard.add("$key/$it") }
-        val i = weak ?: pick(phrase(key).chunks)
-        if (weak == null && rng.nextBoolean()) mean(key, i) else how(key, i)
+        val lost = phrase(key).chunks.firstOrNull { KiriState.left(KiriBook.named(key, it) + "?") > 0 && hard.add("$key/$it?") } // what it means
+        val i = weak ?: lost ?: pick(phrase(key).chunks)
+        if (weak == null && (lost != null || rng.nextBoolean())) mean(key, i) else how(key, i)
     }
 
     // Something happens, the cat says what to say, you say it, then Ren does. Never the same one twice in a drive.
@@ -736,7 +786,9 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
         prompt(key, HOW)
         yourTurn(key, room(key), HOW)
         beat(key, times = 1)
-        scene("walk")
+        t += BEAT
+        snap(BEAT)
+        scene("walk", t) // not a new part: nothing comes between it and what it was
         cat(phrase(key).remind, key)
     }
 
@@ -788,7 +840,7 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
             val days = p?.days?.keys?.sorted() ?: emptyList()
             val since = days.lastOrNull()?.let { ChronoUnit.DAYS.between(LocalDate.parse(it), today).toDouble() } ?: 2.0
             val gap = if (days.isEmpty()) 1 else book.gaps[min(days.size + (p?.next ?: 0) / 2, book.gaps.size) - 1]
-            k to since / gap + 0.5 * min(p?.back ?: 0, 4) - 0.02 * (p?.times ?: 0) + rng.nextDouble() * 0.4
+            k to since / gap + 0.5 * min(p?.back ?: 0, 4) + 0.6 * min(KiriState.trouble(phrase(k)), 5) - 0.02 * (p?.times ?: 0) + rng.nextDouble() * 0.4
         }.sortedByDescending { it.second }.map { it.first }
         return List(count) { ranked[it % ranked.size] }
     }
@@ -1086,6 +1138,20 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
                     if (kind == "part") one("part_you", show, FIX)
                 }
             }
+        }
+
+        // What went wrong earlier is asked once more, plainly. now: it was in this drive.
+        fun comeback(host: KiriDrive, id: String, now: Boolean) = KiriDrive(host.n, host.lesson, host.last, host = host) {
+            scene("sneak", 0.0, 0.4)
+            t = BEAT
+            val show = id.trimEnd('?')
+            val key = show.substringBefore('/')
+            val i = show.substringAfter('/', "").toIntOrNull()
+            one(if (now) "back_now" else "back_old", show, HOW)
+            if (id.endsWith("?")) {
+                one("what", show, MEAN)
+                if (i != null) part(key, i, KiriBook.EVEN, MEAN) else say(key, KiriBook.EVEN, MEAN)
+            } else if (i != null) cat("In Japanese, say: ${piece(key, i).en}.", show, HOW) else prompt(key, HOW)
         }
 
         // Before the last line: how the speaking went, or what the big quiz found; then the points, counted up. rank: the

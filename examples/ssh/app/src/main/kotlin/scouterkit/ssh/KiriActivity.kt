@@ -33,8 +33,10 @@ class KiriActivity : Activity() {
 
     private fun startIfAsked(i: Intent?) {
         if (BuildConfig.DEBUG) i?.getStringExtra(SAY)?.let { how ->
-            KiriPlayer.testMic = if (how.isEmpty()) null else ({ c, show, mode, tries -> testLine(c, show, mode, if (tries == 0) how else "right") })
+            var first = true
+            KiriPlayer.testMic = if (how.isEmpty()) null else ({ c, show, mode, _ -> testLine(c, show, mode, if (first) how else "right").also { first = false } })
             if (how == "wrong" || how == "half") KiriPlayer.testTurn(how == "half")
+            if (how == "end") KiriPlayer.testEnd()
         }
         if (BuildConfig.DEBUG) i?.getStringExtra(WAITS)?.let { KiriState.waits = it == "yes" }
         if (BuildConfig.DEBUG) i?.getStringExtra(PACE)?.let {
@@ -52,6 +54,7 @@ class KiriActivity : Activity() {
     }
 
     // how: "wrong" says something else the first time, "half" only the first piece of a phrase; then it is said right.
+    // "end": right, and from the end of the drive on.
     private fun testLine(c: Context, show: String, mode: Int, how: String): Mic {
         val p = KiriBook.phrases.getValue(show.substringBefore('/'))
         val i = show.substringAfter('/', "").toIntOrNull() ?: if (how == "half") 0 else null

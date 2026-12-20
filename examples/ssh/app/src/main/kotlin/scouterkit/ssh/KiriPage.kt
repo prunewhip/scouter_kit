@@ -472,6 +472,18 @@ class KiriPage(private val a: Activity) {
         val done = KiriState.lessons
         addView(word(if (done == 0) "One small phrase at a time. The first one is waiting." else "$done of ${KiriBook.lessons.size} learned. ${KiriState.quizzed().let { (yes, all) -> if (all.isEmpty()) "" else "In your last big quiz you knew ${yes.size} of ${all.size}. " }}A stamp for each day you say one from memory. Three, and it's yours. Tap any Japanese to hear it.",
             15f, SOFT, Ui.REGULAR, false), wide(top = 8))
+        val tricky = KiriState.tricky()
+        if (tricky.isNotEmpty()) {
+            addView(word("Tricky for you", 20f, INK, SERIF, false), wide(top = 16))
+            addView(word("Daifuku asks these again until you get them at the first try, in a few drives.", 14f, SOFT, Ui.REGULAR, false), wide(top = 4))
+            for (x in tricky) {
+                val p = KiriBook.phrases[x.id.trimEnd('?').substringBefore('/')] ?: continue
+                val part = x.id.trimEnd('?').substringAfter('/', "").toIntOrNull()?.let { p.parts.getOrNull(it) }
+                addView(heard(part?.romaji ?: p.romaji, part?.read ?: p.read, part?.en ?: p.en, part?.let { it.ja + "。" } ?: p.ja, 16f), wide(top = 12).apply { leftMargin = a.dp(16) })
+                addView(word((if (x.id.endsWith("?")) "What it means. " else "") + "Missed ${x.miss} ${if (x.miss == 1) "time" else "times"}. ${x.left} more right and it's off the list.", 14f, RED, SERIF, false),
+                    wide(top = 2).apply { leftMargin = a.dp(16) })
+            }
+        }
         for ((i, l) in KiriBook.lessons.withIndex()) {
             if (i > done) break
             val p = KiriBook.phrases[l.key] ?: continue

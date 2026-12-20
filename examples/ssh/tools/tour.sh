@@ -79,6 +79,10 @@ if [ -n "${KIRI_EAR:-}" ] && until_log "kiri: the ear is ready" 90; then
   adb shell am start -W -n "$KIRI" --es say half > /dev/null
   until_log "said wait .*not yet, try 1" 200 && shot 16-kiri-e-half 3
   until_log "done with wait after 4" 600 && shot 16-kiri-e-whole 3
+  # What was wrong at first comes back before the end, and is right now.
+  adb shell am start -W -n "$KIRI" --es say end > /dev/null
+  until_log "brings back wait/0" 60 && shot 16-kiri-e-back 2
+  until_log "done with wait/0 after 1" 200
 fi
 # the rest of the lesson, without stopping at the bells
 adb shell am start -W -n "$KIRI" --es say "''" --es waits no > /dev/null
@@ -139,7 +143,7 @@ if grep -A 2 "FATAL EXCEPTION" "$OUT/logcat.txt" | grep -q "Process: $PKG" || gr
 fi
 # The grades: the wrong line twice (one more try, then on), then the right one.
 if [ -n "${KIRI_EAR:-}" ]; then
-  for want in "waits for wait/0 (2)" "said wait/0 .*not yet, try 1" "done with wait/0 after 2" "said wait .*not yet, try 1" "done with wait after 4" "drive 1 finished" "the pace is 1.3" "the quiz: knows 2 of 2" "the pace is 0.85"; do
+  for want in "waits for wait/0 (2)" "said wait/0 .*not yet, try 1" "done with wait/0 after 2" "said wait .*not yet, try 1" "done with wait after 4" "wait/0 is tricky: 2 more" "brings back wait/0, 2 more" "done with wait/0 after 1" "drive 1 finished" "the pace is 1.3" "the quiz: knows 2 of 2" "the pace is 0.85"; do
     grep -q "kiri: .*$want" "$OUT/vox.txt" || { echo "Radio Kiri: not in the log: $want"; grep "kiri: " "$OUT/vox.txt"; exit 4; }
   done
 fi
