@@ -949,7 +949,9 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
                     one("warm")
                     val k = due(1)[0]
                     remind(k)
-                    sit(k)
+                    prompt(k, HOW)
+                    yourTurn(k, room(k), HOW)
+                    say(k, hit = true)
                 }
                 "end" -> end()
                 else -> Log.w(ScouterService.TAG, "kiri: unknown step $op")

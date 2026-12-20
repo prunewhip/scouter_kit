@@ -448,7 +448,7 @@ class KiriPage(private val a: Activity) {
     }
 
     private fun how(): Unit = open("How to play") {
-        val steps = listOf("Tap the lantern" to "One small phrase. About four minutes, then it stops.", "Just listen" to "The cat explains a bit, then asks you a bit. Too fast? Tap Speed.",
+        val steps = listOf("Tap the lantern" to "One small phrase. Four or five minutes, then it stops.", "Just listen" to "The cat explains a bit, then asks you a bit. Too fast? Tap Speed.",
             "Hear the bell? Your turn" to "The cat first tells you what to say. Then the bell, then you.", "Want a grade? Press Next" to "The forward button on your steering wheel. Say it after the bell. The cat is kind. Press it twice to skip ahead.",
             "Missed it? Press Back" to "You hear it again. After a lesson, Back repeats it and Next starts a new one.",
             "What do you know? Quiz me" to "It asks about every lesson so far and listens by itself. Then it tells you what you know.")
