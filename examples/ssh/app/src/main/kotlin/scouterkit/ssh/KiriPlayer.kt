@@ -622,7 +622,9 @@ object KiriPlayer {
         near = KiriSounds.grade(want, heard)
         val there = if (bits.isEmpty()) listOf(near) else KiriSounds.shares(names, heard)
         val big = if (i == null) KiriSounds.shares(p.chunks.map { p.parts[it].ja }, heard) else listOf(near) // the same by longer pieces
-        val said = near >= KiriSounds.GOOD && big.min() >= KiriSounds.PART && there.min() >= KiriSounds.BIT
+        // a piece is short, and another one of the same phrase sounds a little like it: then it has to be the nearer one
+        val other = if (i == null) 0f else (if (i < p.cut) p.pieces.indices - i else p.chunks - i).maxOfOrNull { KiriSounds.grade(p.parts[it].ja, heard) } ?: 0f
+        val said = near >= KiriSounds.GOOD && (near >= 0.85f || near >= other - 0.05f) && big.min() >= KiriSounds.PART && there.min() >= KiriSounds.BIT
         val meaning = a.mode == KiriDrive.MEAN && aim == null
         val right = if (meaning) KiriSounds.meant(p.means.getOrNull(a.piece ?: if (p.join.isEmpty()) 0 else p.cut).orEmpty(), t) else said
         val quiz = h.lesson == KiriDrive.QUIZZES

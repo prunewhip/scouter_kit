@@ -103,6 +103,7 @@ private val measured = listOf(
     Triple("大丈夫です。", "Daijōbu desu", 0.9606f),
     Triple("少々", "しょーしょー", 1.0000f),
     Triple("です", "", 0.0000f),
+    Triple("たせ", "達成", 1.0000f),
 )
 
 // How much of each piece of a phrase was there.
