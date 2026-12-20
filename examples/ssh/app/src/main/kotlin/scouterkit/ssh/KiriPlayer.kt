@@ -528,10 +528,11 @@ object KiriPlayer {
         turn++
         listener = null
         tries++
-        heard = t
         val p = KiriBook.phrases.getValue(a.key)
         val piece = a.piece?.let { p.parts.getOrNull(it) }
-        val near = KiriSounds.grade(piece?.ja ?: p.ja, t)
+        val want = piece?.ja ?: p.ja
+        heard = t.split('\n').maxByOrNull { KiriSounds.grade(want, it) } ?: t // the ear's two readings: the better one
+        val near = KiriSounds.grade(want, heard)
         val english = a.mode == KiriDrive.MEAN || a.mode == KiriDrive.WHICH // asked for a meaning, or for first or second
         val right = when (a.mode) {
             KiriDrive.MEAN -> KiriSounds.means(p.means.getOrNull(a.piece ?: 0).orEmpty(), t)
@@ -540,7 +541,7 @@ object KiriPlayer {
             else -> near >= KiriSounds.GOOD || tries > 1 && near >= KiriSounds.SECOND
         }
         stars = if (!right) 1 else if (english || near >= KiriSounds.GREAT) 3 else 2
-        Log.i(ScouterService.TAG, "kiri: said ${a.show}, heard \"$t\", near ${"%.2f".format(java.util.Locale.ROOT, near)}, $stars stars, try $tries")
+        Log.i(ScouterService.TAG, "kiri: said ${a.show}, heard \"${t.replace("\n", "\" / \"")}\", near ${"%.2f".format(java.util.Locale.ROOT, near)}, $stars stars, try $tries")
         answer(h, a, if (english) (if (right) "right" else "wrong") else if (stars == 3) "great" else if (right) "good" else "close", !english)
     }
 
