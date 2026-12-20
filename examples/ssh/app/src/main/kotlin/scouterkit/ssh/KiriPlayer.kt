@@ -820,6 +820,8 @@ object KiriPlayer {
         teach(h, a, "given", emptyList(), null)
     }
 
+    private fun two(x: Float) = "%.2f".format(java.util.Locale.ROOT, x)
+
     private fun tested(a: KiriDrive.Ask) = !a.hint && (a.mode == KiriDrive.HOW || a.mode == KiriDrive.QUIZ || a.mode == KiriDrive.MEAN)
     private fun named(a: KiriDrive.Ask) = (a.piece?.let { KiriBook.named(a.key, it) } ?: a.key) + if (a.mode == KiriDrive.MEAN) "?" else ""
 
