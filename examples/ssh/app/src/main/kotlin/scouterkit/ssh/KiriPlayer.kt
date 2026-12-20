@@ -414,6 +414,14 @@ object KiriPlayer {
     private var told = false // that the ear is not here yet
     var testMic: ((Context, String) -> Mic)? = null // a debug build's test speaks through this
 
+    // That test again: Next at the first phrase the player says alone (a question has no second try).
+    fun testTurn() {
+        val d = onAir ?: return
+        val i = d.cues.indices.firstOrNull { d.cues[it].mode == KiriDrive.TURN && d.askAt(it)?.mode == KiriDrive.TURN } ?: return
+        if (d === drive) leap(d.cues[i].at)
+        next()
+    }
+
     // The drive that goes on: the one playing, or the one an aside interrupts.
     val onAir: KiriDrive? get() = drive?.let { it.host ?: it }
     val fraction: Float get() {

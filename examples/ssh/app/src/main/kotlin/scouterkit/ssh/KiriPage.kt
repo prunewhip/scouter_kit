@@ -329,7 +329,7 @@ class KiriPage(private val a: Activity) {
             1 -> if (ask.mode == KiriDrive.MEAN || ask.mode == KiriDrive.WHICH) "Not quite" else "★☆☆  Close"
             else -> if (KiriPlayer.hears) "Nothing heard" else "My ears are not here yet"
         }
-        return Says(head, romaji, sounds, if (heard.isEmpty()) en else "I heard: $heard")
+        return Says(head, romaji, sounds, if (heard.isEmpty()) en else "I heard: " + if (heard.length > 30) heard.take(29).trim() + "…" else heard)
     }
 
     private fun paint() {

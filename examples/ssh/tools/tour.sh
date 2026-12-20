@@ -69,9 +69,9 @@ shot 16-kiri-e-scene 14
 judged() { for _ in $(seq 200); do [ "$(graded)" -gt "$1" ] && return 0; sleep 1; done; echo "not graded in time"; return 1; }
 if [ -n "${KIRI_EAR:-}" ] && until_log "kiri: the ear is ready" 90; then
   for how in wrong right; do # the model is slow under the ARM translation: over a minute for a phrase
-    adb shell am start -W -n "$KIRI" --es say "$how" > /dev/null
     n=$(graded)
-    adb shell input keyevent KEYCODE_MEDIA_NEXT
+    adb shell am start -W -n "$KIRI" --es say "$how" > /dev/null # "wrong" presses Next itself, at a phrase with a second try
+    [ "$how" = right ] && adb shell input keyevent KEYCODE_MEDIA_NEXT
     shot "16-kiri-e-say-$n-$how-a" 1
     judged "$n"
     shot "16-kiri-e-say-$n-$how-b" 0

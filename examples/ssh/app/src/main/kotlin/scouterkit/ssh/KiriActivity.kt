@@ -31,6 +31,7 @@ class KiriActivity : Activity() {
     private fun startIfAsked(i: Intent?) {
         if (BuildConfig.DEBUG) i?.getStringExtra(SAY)?.let { how ->
             KiriPlayer.testMic = if (how.isEmpty()) null else ({ c, show -> testLine(c, show, how == "right") })
+            if (how == "wrong") KiriPlayer.testTurn()
         }
         if (i?.getBooleanExtra(PLAY, false) != true) return
         i.removeExtra(PLAY)
