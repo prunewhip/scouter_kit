@@ -22,6 +22,7 @@ import android.media.MediaFormat
 import android.media.MediaMetadata
 import android.media.MediaPlayer
 import android.media.PlaybackParams
+import android.media.SoundPool
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.Build
@@ -62,6 +63,15 @@ object KiriPlayer {
     private const val BLOCK = 480 // 10 ms
     private const val HOP = 480 // the loudness curve of a line, a value per 10 ms
     private const val DOUBLE = 1500L // a second press this soon means more than the first
+    private const val SKIP = 700L // and so soon it skips a question: not somebody who presses again to be sure
+    private const val TWICE = 200L // one press, sent twice
+    const val NEXT = 1
+    const val BACK = 2
+    const val PLAY = 3
+    const val PAUSE = 4
+    private const val STOP = 5
+    private const val TOGGLE = 6
+    private val WORDS = listOf("", "next", "back", "play", "pause", "stop", "play or pause")
     private const val AHEAD = 35L * RATE // decoded this far ahead...
     private const val BEHIND = 45L * RATE // ...and kept this far back
     private const val SLOW = 0.82f
@@ -139,6 +149,7 @@ object KiriPlayer {
         problem = null
         resume = false
         resting = false
+        idle = false
         tune()
         Learn.session?.finish()
         if (!KiriService.alive) serve(a)
@@ -266,7 +277,7 @@ object KiriPlayer {
     // The music's loudness and the pace, as set on the page: heard at once.
     fun tune() {
         bed = mapOf("medium" to 0.8f, "loud" to 1.1f)[KiriState.music] ?: 0.5f
-        tempo = mapOf("slow" to 0.85f, "normal" to 1.15f, "fast" to 1.3f)[KiriState.pace] ?: 1f
+        tempo = mapOf("slow" to 0.9f, "normal" to 1.22f, "fast" to 1.35f)[KiriState.pace] ?: 1.1f
     }
 
     // The drive is over: quiet, until a button.
@@ -344,6 +355,7 @@ object KiriPlayer {
     private var nextAt = -DOUBLE
     private var keyAt = 0L
     private var keyCode = 0
+    private var idle = false // it waited so long that it paused by itself
     private var knew: Pair<String, Long>? = null
 
     // Skips what is only a sound: the last thing said.
@@ -363,6 +375,7 @@ object KiriPlayer {
     private fun now(): Double = jump.let { if (it >= 0) it.toDouble() / RATE + 0.011 else position }
 
     fun back() {
+        click(BACK)
         quit()
         val d = drive ?: return
         val t = SystemClock.uptimeMillis()
@@ -387,9 +400,10 @@ object KiriPlayer {
     }
 
     fun next() {
+        click(NEXT)
         val c = app ?: return
         val t = SystemClock.uptimeMillis()
-        val quick = t - nextAt < DOUBLE
+        val quick = t - nextAt < if (held && asking != null) SKIP else DOUBLE
         nextAt = t
         replay = -1
         if (quick && held && asking != null) return skip()
@@ -402,7 +416,7 @@ object KiriPlayer {
                 leap(d.parts.firstOrNull { it > here + 0.3 } ?: d.cues.last().at)
             }
             listener != null -> {
-                listener?.stop() // that was it
+                if (spokeAt > 0) listener?.stop() // that was it; before a word is said it only means: yes, now
                 return
             }
             d.host != null && asking != null && !holding && !again -> home() // the cat's praise is cut short: on
@@ -443,10 +457,12 @@ object KiriPlayer {
     private var again = false // after the cat's words: the bell, and the player once more
     private var helped = false // Ren said it again since the question was asked
     private var alone = false // so now it is said once more without him
+    private var listened = 0
     private var began = 0.0 // the ear opened there
     private var begins = 0.0 // and the tune begins
     private val rings = ArrayList<KiriDrive.Ring>() // the pieces heard so far, while it is still being sung
     val landed get() = rings.map { it.piece }
+    var testPress = true // and Next is pressed by itself
     var testLive = false // a debug build's test: check while it is being said, however slow the phone is
     private var coming: String? = null // what went wrong before and is asked again now
     private var held = false // it was asked with a bell, and waits for this answer
@@ -574,7 +590,7 @@ object KiriPlayer {
         holding = true
         Log.i(ScouterService.TAG, "kiri: waits for ${a.key}${(aim ?: a.piece)?.let { "/$it" } ?: ""} ($n)")
         phase().let { swap(KiriDrive.hold(h, a, aim, n, it), it) }
-        if (testMic != null) main.postDelayed({ if (holding && asking === a) next() }, 1500)
+        if (testMic != null && testPress) main.postDelayed({ if (holding && asking === a) next() }, 1500)
     }
 
     // Where in the round of the music it is: what comes next starts there, and the beat never stumbles.
@@ -590,6 +606,7 @@ object KiriPlayer {
         score = null
         spokeAt = 0
         val my = ++turn
+        Log.i(ScouterService.TAG, "kiri: listens for ${a.key}${(aim ?: a.piece)?.let { "/$it" } ?: ""}, time ${++listened}")
         rings.clear()
         phase().let { swap(KiriDrive.listening(h, a, aim, false, it, it, rings), it) }
         val l = VoiceListener(e.also { it.always = testLive }, true, false, onPartial = { t -> main.post { soFar(my, t) } },
@@ -831,7 +848,10 @@ object KiriPlayer {
         when {
             listener != null -> listener?.stop() // nobody stopped talking: what there is
             a != null && again -> hold(h, a)
-            a != null && holding -> if (nth < 2) hold(h, a, nth + 1) else pause()
+            a != null && holding -> if (nth < 2) hold(h, a, nth + 1) else {
+                pause()
+                idle = true
+            }
             else -> home()
         }
     }
@@ -890,45 +910,92 @@ object KiriPlayer {
     // A media key; true when it was Kiri's. Car mode asks first: Kiri has the wheel while it plays, and Play for half
     // an hour after a pause.
     fun key(code: Int): Boolean {
+        val a = action(code) ?: return false
         if (resting) { // only just now, and nobody else plays: then the wheel still asks for more here
-            if (SystemClock.elapsedRealtime() - pausedAt > WHEEL || app?.getSystemService(AudioManager::class.java)?.isMusicActive != false) return false
-            val t = SystemClock.uptimeMillis()
-            main.post { press(code, t) }
-            return true
+            if (SystemClock.elapsedRealtime() - pausedAt > WHEEL || others()) return false
+        } else {
+            if (drive == null) return false
+            val ago = SystemClock.elapsedRealtime() - pausedAt
+            if (!playing) when (a) {
+                NEXT, BACK -> if (ago > (if (idle) KEEP else WHEEL) || others()) return false
+                STOP -> return false
+                else -> if (ago > KEEP) return false
+            }
         }
-        if (drive == null) return false
-        val recent = playing || SystemClock.elapsedRealtime() - pausedAt < KEEP
-        when (code) {
-            KeyEvent.KEYCODE_MEDIA_NEXT, KeyEvent.KEYCODE_MEDIA_PREVIOUS, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD,
-            KeyEvent.KEYCODE_MEDIA_REWIND, KeyEvent.KEYCODE_MEDIA_STOP -> if (!playing) return false
-            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE,
-            KeyEvent.KEYCODE_HEADSETHOOK -> if (!recent) return false
-            else -> return false
-        }
-        val t = SystemClock.uptimeMillis()
-        main.post { press(code, t) }
+        main.post { press(code) }
         return true
     }
 
-    // t: when the key went down (not when a busy phone got to it: two quick presses stay two).
-    private fun press(code: Int, t: Long = SystemClock.uptimeMillis()) {
-        if (code == keyCode && t - keyAt < 150) return // a car that sends one press twice
+    private fun others() = app?.getSystemService(AudioManager::class.java)?.isMusicActive != false
+
+    // What a button means, whatever the car calls it; null: none of the wheel's.
+    private fun action(code: Int): Int? = when (code) {
+        KeyEvent.KEYCODE_MEDIA_NEXT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, KeyEvent.KEYCODE_MEDIA_SKIP_FORWARD, KeyEvent.KEYCODE_MEDIA_STEP_FORWARD -> NEXT
+        KeyEvent.KEYCODE_MEDIA_PREVIOUS, KeyEvent.KEYCODE_MEDIA_REWIND, KeyEvent.KEYCODE_MEDIA_SKIP_BACKWARD, KeyEvent.KEYCODE_MEDIA_STEP_BACKWARD -> BACK
+        KeyEvent.KEYCODE_MEDIA_PLAY -> PLAY
+        KeyEvent.KEYCODE_MEDIA_PAUSE -> PAUSE
+        KeyEvent.KEYCODE_MEDIA_STOP -> STOP
+        KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK -> TOGGLE
+        else -> null
+    }
+
+    // The time is when it arrives here: over Bluetooth Android sends a car's buttons with the time 0, every one of them.
+    private fun press(code: Int) {
+        val a = action(code) ?: return
+        val t = SystemClock.uptimeMillis()
+        if (a == keyCode && t - keyAt < TWICE) return // a car that sends one press twice
         keyAt = t
-        keyCode = code
+        keyCode = a
+        presses++
+        wheel = "${WORDS[a]} at ${java.text.SimpleDateFormat("h:mm:ss", java.util.Locale.US).format(java.util.Date())}"
+        Log.i(ScouterService.TAG, "kiri: the wheel: ${WORDS[a]}, press $presses")
         val c = app ?: return
-        if (resting) return when (code) {
-            KeyEvent.KEYCODE_MEDIA_NEXT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> newLesson(c)
-            KeyEvent.KEYCODE_MEDIA_PREVIOUS, KeyEvent.KEYCODE_MEDIA_REWIND -> repeatLesson(c)
-            KeyEvent.KEYCODE_MEDIA_PAUSE, KeyEvent.KEYCODE_MEDIA_STOP -> {}
-            else -> play(c)
+        if (resting) return when (a) {
+            NEXT -> click(NEXT).also { newLesson(c) }
+            BACK -> click(BACK).also { repeatLesson(c) }
+            PAUSE, STOP -> {}
+            else -> click(PLAY).also { play(c) }
         }
-        when (code) {
-            KeyEvent.KEYCODE_MEDIA_NEXT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> next()
-            KeyEvent.KEYCODE_MEDIA_PREVIOUS, KeyEvent.KEYCODE_MEDIA_REWIND -> back()
-            KeyEvent.KEYCODE_MEDIA_PLAY -> play(c)
-            KeyEvent.KEYCODE_MEDIA_PAUSE, KeyEvent.KEYCODE_MEDIA_STOP -> pause()
-            else -> toggle(c)
+        when (a) {
+            NEXT -> if (playing) next() else wakeUp(c)
+            BACK -> if (playing) back() else wakeUp(c)
+            PLAY -> if (!playing) wakeUp(c)
+            PAUSE, STOP -> if (playing) click(PAUSE).also { pause() }
+            else -> if (playing) click(PAUSE).also { pause() } else wakeUp(c)
         }
+    }
+
+    // Any button after a pause: on it goes, and what was asked is asked again.
+    private fun wakeUp(c: Context) {
+        click(PLAY)
+        play(c)
+    }
+
+    // ---- a press is heard at once, whatever it leads to
+
+    @Volatile var wheel = "" // the last button that came from the car, and when (the Sound sheet says it)
+        private set
+    private var presses = 0
+    private var pool: SoundPool? = null
+    private val clicks = HashMap<Int, Pair<Int, Float>>()
+
+    private fun loadClicks(c: Context) {
+        if (pool != null || !KiriBook.ready) return
+        val p = SoundPool.Builder().setMaxStreams(3).setAudioAttributes(attrs).build()
+        pool = p
+        var ready = 0
+        p.setOnLoadCompleteListener { _, _, status -> if (status == 0 && ++ready == 3) Log.i(ScouterService.TAG, "kiri: the buttons can be heard") }
+        for ((a, name) in listOf(NEXT to "tap_next", BACK to "tap_back", PLAY to "tap_play")) {
+            val s = KiriBook.sfx[name] ?: continue
+            runCatching { c.assets.openFd("kiri/${s.file}").use { clicks[a] = p.load(it, 1) to s.gain.coerceAtMost(1f) } }
+                .onFailure { Log.w(ScouterService.TAG, "kiri: $name cannot be loaded: ${it.message}") }
+        }
+    }
+
+    fun click(a: Int) {
+        app?.let { loadClicks(it) }
+        val (id, gain) = clicks[if (a == NEXT || a == BACK) a else PLAY] ?: return
+        pool?.play(id, gain, gain, 1, 0, 1f)
     }
 
     // ---- what is heard, ten times a second
@@ -986,6 +1053,7 @@ object KiriPlayer {
             changed()
             val t0 = SystemClock.elapsedRealtime()
             KiriBook.load(c)
+            main.post { loadClicks(c) }
             val four = Executors.newFixedThreadPool(4)
             try {
                 val todo = KiriBook.loops.values.filter { it.name !in loops }
@@ -1412,12 +1480,14 @@ object KiriPlayer {
             override fun onMediaButtonEvent(intent: Intent): Boolean {
                 val e: KeyEvent = (if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
                 else @Suppress("DEPRECATION") intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT)) ?: return false
-                if (e.action == KeyEvent.ACTION_DOWN && e.repeatCount == 0) press(e.keyCode, e.eventTime)
+                if (e.action == KeyEvent.ACTION_DOWN && e.repeatCount == 0) press(e.keyCode)
                 return true
             }
 
             override fun onSkipToNext() = press(KeyEvent.KEYCODE_MEDIA_NEXT)
             override fun onSkipToPrevious() = press(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+            override fun onFastForward() = press(KeyEvent.KEYCODE_MEDIA_NEXT)
+            override fun onRewind() = press(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
             override fun onPlay() = press(KeyEvent.KEYCODE_MEDIA_PLAY)
             override fun onPause() = press(KeyEvent.KEYCODE_MEDIA_PAUSE)
             override fun onStop() = press(KeyEvent.KEYCODE_MEDIA_STOP)
@@ -1438,7 +1508,8 @@ object KiriPlayer {
                 .putLong(MediaMetadata.METADATA_KEY_DURATION, ((d?.seconds ?: 0.0) * 1000).toLong()).build())
             s.setPlaybackState(PlaybackState.Builder()
                 .setActions(PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE or
-                    PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS)
+                    PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS or PlaybackState.ACTION_FAST_FORWARD or
+                    PlaybackState.ACTION_REWIND or PlaybackState.ACTION_STOP)
                 .setState(if (playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED, (now() * 1000).toLong(), if (playing) speed * tempo else 0f).build())
         }
         changed()

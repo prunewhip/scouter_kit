@@ -250,9 +250,9 @@ class KiriPage(private val a: Activity) {
         column.addView(episode, wide(top = 5))
 
         val keys = LinearLayout(a).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        keys.addView(key(KiriKey(a, false), backLabel, 66) { if (KiriPlayer.drive == null) KiriPlayer.repeatLesson(a) else KiriPlayer.back() }, lp(0, weight = 1f))
+        keys.addView(key(KiriKey(a, false), backLabel, 66) { if (KiriPlayer.drive == null) KiriPlayer.click(KiriPlayer.BACK).also { KiriPlayer.repeatLesson(a) } else KiriPlayer.back() }, lp(0, weight = 1f))
         keys.addView(key(lantern, goLabel, 112) { start() }, lp(0, weight = 1.1f))
-        keys.addView(key(KiriKey(a, true), nextLabel, 66) { if (KiriPlayer.drive == null) KiriPlayer.newLesson(a) else KiriPlayer.next() }, lp(0, weight = 1f))
+        keys.addView(key(KiriKey(a, true), nextLabel, 66) { if (KiriPlayer.drive == null) KiriPlayer.click(KiriPlayer.NEXT).also { KiriPlayer.newLesson(a) } else KiriPlayer.next() }, lp(0, weight = 1f))
         column.addView(keys, wide(top = 4))
         val row = LinearLayout(a).apply { orientation = LinearLayout.HORIZONTAL; minimumHeight = a.dp(40) }
         row.addView(repeat, lp(0, weight = 1.5f))
@@ -281,6 +281,7 @@ class KiriPage(private val a: Activity) {
     }
 
     private fun start() {
+        KiriPlayer.click(KiriPlayer.PLAY)
         KiriPlayer.toggle(a)
         if (KiriPlayer.playing && KiriEar.ready(a) && !KiriPlayer.mayHear(a) && !asked) { // once; the button stays
             asked = true
@@ -629,6 +630,8 @@ class KiriPage(private val a: Activity) {
             KiriPlayer.tune()
         }
         addView(word("The music and the voices slow down together.", 14f, SOFT, Ui.REGULAR, false), wide(top = 8))
+        section("Steering wheel", 24)
+        addView(word(if (KiriPlayer.wheel.isEmpty()) "No button has come from the car yet. Start a lesson, then press one." else "Last button from the car: ${KiriPlayer.wheel}", 14f, SOFT, Ui.REGULAR, false), wide(top = 8))
         section("Being graded", 24)
         addView(word(when {
             !KiriEar.ready(a) -> "I need better ears first: one download, ${KiriEar.megabytes} MB, by itself on Wi-Fi. ${KiriEar.problem?.let { "Last time: $it." } ?: ""}"

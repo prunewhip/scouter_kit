@@ -71,6 +71,12 @@ if [ -n "${KIRI_EAR:-}" ] && until_log "kiri: the ear is ready" 90; then
   shot 16-kiri-e-waits-a 3
   until_log "kiri: waits for wait/0 (2)" 60
   shot 16-kiri-e-waits-b 12
+  # The wheel's Next, as Bluetooth sends it, twice: each time it listens.
+  adb shell am start -W -n "$KIRI" --es wheel next > /dev/null
+  until_log "listens for wait/0, time 1" 20
+  until_log "nothing said for wait/0" 40
+  adb shell am start -W -n "$KIRI" --es wheel next > /dev/null
+  until_log "listens for wait/0, time 2" 20
   # From here on the test presses Next itself. A piece said wrong, then right; then half of the phrase, its other half,
   # all of it, and once more alone. The model is slow under the ARM translation: up to a minute and a half for each.
   adb shell am start -W -n "$KIRI" --es say wrong > /dev/null
@@ -144,7 +150,7 @@ if grep -A 2 "FATAL EXCEPTION" "$OUT/logcat.txt" | grep -q "Process: $PKG" || gr
 fi
 # The grades: the wrong line twice (one more try, then on), then the right one.
 if [ -n "${KIRI_EAR:-}" ]; then
-  for want in "waits for wait/0 (2)" "said wait/0 .*not yet, try 1" "done with wait/0 after 2" "said wait .*not yet, try 1" "done with wait after 4" "wait/0 is tricky: 2 more" "brings back wait/0, 2 more" "so far wait/0: 1 of 1" "done with wait/0 after 1" "on the tune" "drive 1 finished" "the pace is 1.3" "the quiz: knows 2 of 2" "the pace is 0.85"; do
+  for want in "the buttons can be heard" "waits for wait/0 (2)" "listens for wait/0, time 1" "listens for wait/0, time 2" "said wait/0 .*not yet, try 1" "done with wait/0 after 2" "said wait .*not yet, try 1" "done with wait after 4" "wait/0 is tricky: 2 more" "brings back wait/0, 2 more" "so far wait/0: 1 of 1" "done with wait/0 after 1" "on the tune" "drive 1 finished" "the pace is 1.35" "the quiz: knows 2 of 2" "the pace is 0.9"; do
     grep -q "kiri: .*$want" "$OUT/vox.txt" || { echo "Radio Kiri: not in the log: $want"; grep "kiri: " "$OUT/vox.txt"; exit 4; }
   done
 fi

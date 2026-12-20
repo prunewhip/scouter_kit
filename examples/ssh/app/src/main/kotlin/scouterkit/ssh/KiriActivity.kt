@@ -4,12 +4,14 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.view.KeyEvent
 
 // Radio Kiri under its own icon: the same page as Vox's Japanese tab (KiriPage.kt), filling the screen.
 class KiriActivity : Activity() {
     companion object {
         const val PLAY = "play" // started with this extra: the drive begins at once
         private const val QUIZ = "quiz" // a debug build: the big quiz, over so many lessons
+        private const val WHEEL = "wheel" // a debug build: "next" or "back"
         private const val WAITS = "waits" // a debug build: yes or no, stops at the bells
         private const val PACE = "pace" // a debug build: slow, easy, normal or fast
         private const val SAY = "say" // a debug build: what its microphone hears from now on: "right", "wrong", "half", or "" for the real one
@@ -33,11 +35,20 @@ class KiriActivity : Activity() {
 
     private fun startIfAsked(i: Intent?) {
         if (BuildConfig.DEBUG) i?.getStringExtra(SAY)?.let { how ->
+            KiriPlayer.testPress = true
             var first = true
             KiriPlayer.testMic = if (how.isEmpty()) null else ({ c, show, mode, _ -> testLine(c, show, mode, if (first) how else "right").also { first = false } })
             if (how == "wrong" || how == "half") KiriPlayer.testTurn(how == "half")
             KiriPlayer.testLive = how == "end"
             if (how == "end") KiriPlayer.testEnd()
+        }
+        // A button of the wheel, sent the way Android's Bluetooth does: with the time 0. Nothing is said to it.
+        if (BuildConfig.DEBUG) i?.getStringExtra(WHEEL)?.let { what ->
+            KiriPlayer.testPress = false
+            KiriPlayer.testMic = { _, _, _, _ -> Silence() }
+            val code = if (what == "next") KeyEvent.KEYCODE_MEDIA_NEXT else KeyEvent.KEYCODE_MEDIA_PREVIOUS
+            val audio = getSystemService(android.media.AudioManager::class.java)
+            for (way in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) audio.dispatchMediaKeyEvent(KeyEvent(way, code))
         }
         if (BuildConfig.DEBUG) i?.getStringExtra(WAITS)?.let { KiriState.waits = it == "yes" }
         if (BuildConfig.DEBUG) i?.getStringExtra(PACE)?.let {
@@ -64,6 +75,16 @@ class KiriActivity : Activity() {
             mode == KiriDrive.MEAN -> "cat|${KiriBook.CAT}|" + (i?.let { p.parts[it].en.replaceFirstChar { x -> x.uppercaseChar() } + "." } ?: p.en)
             else -> "ren${KiriState.voice}|${KiriBook.FULL}|" + (i?.let { p.parts[it].ja + "。" } ?: p.ja)
         })
+    }
+
+    private class Silence : Mic {
+        override fun start(): String? = null
+        override fun read(out: FloatArray): Int {
+            Thread.sleep(100)
+            out.fill(0f, 0, 1600)
+            return 1600
+        }
+        override fun stop() {}
     }
 
     override fun onResume() {
