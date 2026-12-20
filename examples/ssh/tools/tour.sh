@@ -51,7 +51,7 @@ if [ -n "${KIRI_EAR:-}" ]; then
   put silero_vad.onnx kiri
 fi
 until_log() { for _ in $(seq "$2"); do adb logcat -d -s scouter | grep -q "$1" && return 0; sleep 1; done; echo "not in the log after $2 s: $1"; return 1; }
-graded() { adb logcat -d -s scouter | grep -c "kiri: said"; }
+graded() { adb logcat -d -s scouter | grep -cE "kiri: (said|nothing said)"; }
 tap() { adb shell input tap $((W * $1 / 100)) $((H * $2 / 100)); }
 open_ --ei tab 5
 shot 16-kiri-a-rules 4
@@ -66,15 +66,17 @@ sleep 3
 adb shell input keyevent KEYCODE_MEDIA_NEXT
 adb shell input keyevent KEYCODE_MEDIA_NEXT
 shot 16-kiri-e-scene 14
+judged() { for _ in $(seq 90); do [ "$(graded)" -gt "$1" ] && return 0; sleep 0.5; done; echo "not graded in time"; return 1; }
 if [ -n "${KIRI_EAR:-}" ] && until_log "kiri: the ear is ready" 90; then
-  for how in right wrong; do
+  for how in right wrong right; do
     adb shell am start -W -n "$KIRI" --es say "$how" > /dev/null
     n=$(graded)
     adb shell input keyevent KEYCODE_MEDIA_NEXT
-    shot "16-kiri-e-say-$how-a" 1
-    for _ in $(seq 40); do [ "$(graded)" -gt "$n" ] && break; sleep 0.5; done
-    shot "16-kiri-e-say-$how-b" 0
-    shot "16-kiri-e-say-$how-c" 12
+    shot "16-kiri-e-say-$n-$how-a" 1
+    judged "$n"
+    shot "16-kiri-e-say-$n-$how-b" 0
+    [ "$how" = wrong ] && judged $((n + 1)) && shot "16-kiri-e-say-$n-$how-c" 0 # the second try
+    sleep 12
   done
 fi
 for i in 1 2 3 4 5 6 7 8 9 10 11 12; do

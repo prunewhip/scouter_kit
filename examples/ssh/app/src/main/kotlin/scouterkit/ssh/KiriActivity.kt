@@ -41,7 +41,7 @@ class KiriActivity : Activity() {
     private fun testLine(c: Context, show: String, right: Boolean): Mic {
         val p = KiriBook.phrases.getValue(show.substringBefore('/'))
         val ja = show.substringAfter('/', "").toIntOrNull()?.let { p.parts[it].ja + "。" } ?: p.ja
-        return KiriPlayer.lineMic(c, if (right) "ren${KiriState.voice}|1.0|$ja" else "cat|1.0|Cat!")
+        return KiriPlayer.lineMic(c, if (right) "ren${KiriState.voice}|1.0|$ja" else "cat|1.0|" + KiriBook.say.getValue("hello")[0])
     }
 
     override fun onResume() {

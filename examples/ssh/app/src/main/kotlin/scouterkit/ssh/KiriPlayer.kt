@@ -532,18 +532,20 @@ object KiriPlayer {
         val piece = a.piece?.let { p.parts.getOrNull(it) }
         val want = piece?.ja ?: p.ja
         // the ear's two readings: the better one
-        heard = if (a.mode == KiriDrive.MEAN) t.substringBefore('\n') else t.split('\n').maxByOrNull { KiriSounds.grade(want, it) } ?: t
+        heard = t.split('\n').maxByOrNull { KiriSounds.grade(want, it) } ?: t
         val near = KiriSounds.grade(want, heard)
-        val english = a.mode == KiriDrive.MEAN || a.mode == KiriDrive.WHICH // asked for a meaning, or for first or second
-        val right = when (a.mode) {
+        // asked for a meaning, or for the first or the second: that counts, and so does the Japanese itself
+        val question = a.mode == KiriDrive.MEAN || a.mode == KiriDrive.WHICH
+        val answered = when (a.mode) {
             KiriDrive.MEAN -> KiriSounds.means(p.means.getOrNull(a.piece ?: 0).orEmpty(), t)
-            KiriDrive.WHICH -> near >= KiriSounds.GOOD || KiriSounds.means(if (a.first) listOf("first") else listOf("second", "two"), t) ||
+            KiriDrive.WHICH -> KiriSounds.means(if (a.first) listOf("first") else listOf("second", "two"), t) ||
                 a.first && KiriSounds.means(listOf("one"), t) && !KiriSounds.means(listOf("second"), t)
-            else -> near >= KiriSounds.GOOD || tries > 1 && near >= KiriSounds.SECOND
+            else -> false
         }
-        stars = if (!right) 1 else if (english || near >= KiriSounds.GREAT) 3 else 2
-        Log.i(ScouterService.TAG, "kiri: said ${a.show}, heard \"${t.replace("\n", "\" / \"")}\", near ${"%.2f".format(java.util.Locale.ROOT, near)}, $stars stars, try $tries")
-        answer(h, a, if (english) (if (right) "right" else "wrong") else if (stars == 3) "great" else if (right) "good" else "close", !english)
+        val right = answered || near >= KiriSounds.GOOD || tries > 1 && near >= KiriSounds.SECOND
+        stars = if (!right) 1 else if (answered || near >= KiriSounds.GREAT) 3 else 2
+        Log.i(ScouterService.TAG, "kiri: said ${a.show} (asked ${a.mode}), heard \"${t.replace("\n", "\" / \"")}\", near ${"%.2f".format(java.util.Locale.ROOT, near)}, $stars stars, try $tries")
+        answer(h, a, if (answered) "right" else if (!right && question) "wrong" else if (stars == 3) "great" else if (right) "good" else "close", !question)
     }
 
     // Nothing was said, or it could not be heard.
