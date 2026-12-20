@@ -41,7 +41,7 @@ for o in tv podcasts; do # Settings' first two rows
   adb shell input keyevent KEYCODE_BACK
 done
 # The Japanese tab: the rules (shown by themselves the first time), the page, its sheets; then Radio Kiri under its own
-# icon: a drive, Back, two Nexts (the next scene), paused.
+# icon: a lesson, Back, two Nexts (the next scene), on to its end (it stops by itself), the sheets, the lesson again, paused.
 tap() { adb shell input tap $((W * $1 / 100)) $((H * $2 / 100)); }
 open_ --ei tab 5
 shot 16-kiri-a-rules 4
@@ -56,13 +56,20 @@ sleep 3
 adb shell input keyevent KEYCODE_MEDIA_NEXT
 adb shell input keyevent KEYCODE_MEDIA_NEXT
 shot 16-kiri-e-scene 14
-adb shell input keyevent KEYCODE_MEDIA_PAUSE
+for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+  adb shell "input keyevent KEYCODE_MEDIA_NEXT; input keyevent KEYCODE_MEDIA_NEXT"
+  sleep 1
+done
+shot 16-kiri-e-the-end 25
 for i in 18 50 82; do
   tap $i 94
   shot "16-kiri-f-sheet-$i" 3
   adb shell input keyevent KEYCODE_BACK
   sleep 1
 done
+adb shell input keyevent KEYCODE_MEDIA_PREVIOUS
+shot 16-kiri-g-again 12
+adb shell input keyevent KEYCODE_MEDIA_PAUSE
 shot 16-kiri-g-paused 1
 open_ --ei tab 5
 shot 16-kiri-h-tab 3

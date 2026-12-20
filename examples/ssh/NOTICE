@@ -26,7 +26,7 @@ It includes:
 - Radio Kiri (app/src/main/assets/kiri), a listening game for polite Japanese: its music, sounds, drawings and story
   were made for this app. The Japanese lines were spoken with VOICEVOX (https://voicevox.hiroshiba.jp; each voice's own
   terms of use apply, the GPL does not cover these recordings): VOICEVOX:玄野武宏, VOICEVOX:青山龍星, VOICEVOX:離途,
-  VOICEVOX:雀松朱司, VOICEVOX:麒ヶ島宗麟, VOICEVOX:ずんだもん, VOICEVOX:四国めたん. The English lines were spoken with
+  VOICEVOX:雀松朱司. The English lines were spoken with
   Kokoro (https://huggingface.co/hexgrad/Kokoro-82M, Apache-2.0). Neither program is in the app, only their recordings.
 - ScouterKit's C++ library (scouter_kit/src): MIT (scouter_kit/LICENSE), with
   - moodycamel ConcurrentQueue 1.0.5 (https://github.com/cameron314/concurrentqueue): Simplified BSD

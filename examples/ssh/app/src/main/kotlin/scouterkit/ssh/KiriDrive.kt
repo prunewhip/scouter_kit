@@ -12,15 +12,17 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.random.Random
 
-// Radio Kiri: polite Japanese by ear, for driving. A show (a burning kitchen, a ghost samurai, a cat who explains)
-// in which the same few phrases come round again and again: heard, said along, sung, then asked for. Everything is
-// on one clock, 100 beats a minute in one key, so lines, songs and rewards run into each other without a cut.
+// Radio Kiri: polite Japanese by ear, for driving. One small phrase a lesson: Daifuku the cat explains a piece of it,
+// what it means and how it sounds, then asks a question or two, then the next piece; Ren says the Japanese, always in
+// the one voice. In between come short practice drives with nothing new. Everything is on one clock, 100 beats a minute
+// in one key, so lines, songs and rewards run into each other without a cut.
 //
-// assets/kiri/kiri.json is the book: the sounds, the phrases, the little scenes and the episodes as steps. KiriDrive
-// rolls a drive from it (guests, reels, questions, capsule: never twice the same) as a list of timed sounds, which
-// the mixer in KiriPlayer.kt plays. KiriState remembers what was heard and on how many days.
+// assets/kiri/kiri.json is the book: the sounds, the phrases and the lessons as steps. KiriDrive rolls a drive from it
+// (situations, questions, reels, capsule: never twice the same) as a list of timed sounds, which the mixer in
+// KiriPlayer.kt plays. KiriState remembers what was heard and on how many days.
 
-class KiriSound(val name: String, val file: String, val seconds: Double, val gain: Float, val lead: Double = 0.0)
+// lead: where the first beat of a sung line is. count: how many sounds a tapped-out piece has.
+class KiriSound(val name: String, val file: String, val seconds: Double, val gain: Float, val lead: Double = 0.0, val count: Int = 0)
 
 object KiriBook {
     const val RATE = 48000
@@ -28,10 +30,19 @@ object KiriBook {
     const val BAR = 4 * BEAT
     const val SIX = BEAT / 4
 
-    class Phrase(val key: String, val ja: String, val romaji: String, val en: String, val sixteenths: Int, val yells: List<String>)
-    class Bit(val key: String, val guest: String, val what: String, val line: String, val joke: String)
+    // A piece of a phrase. sounds: how to say it, in English sounds ("oh, mah, chee").
+    class Part(val ja: String, val romaji: String, val en: String, val says: String, val sounds: String) {
+        val read get() = sounds.replace(", ", "-")
+    }
+
+    // over: the phrase this one contains (that one rests once this is learned). note: the explanation to read.
+    class Phrase(val key: String, val ja: String, val romaji: String, val en: String, val sixteenths: Int, val parts: List<Part>,
+                 val sits: List<Pair<String, String>>, val yells: List<String>, val remind: String, val note: String, val over: String?) {
+        val read get() = parts.joinToString(" ") { it.read }
+    }
+
     class Capsule(val tier: String, val weight: Int, val name: String, val says: String)
-    class Episode(val title: String, val teaches: List<String>, val steps: JSONArray)
+    class Lesson(val title: String, val key: String, val steps: JSONArray)
 
     var loopFrames = 0
         private set
@@ -45,41 +56,30 @@ object KiriBook {
         private set
     var voices: Map<String, String> = emptyMap() // Ren's: id to name
         private set
-    var pan: Map<String, Float> = emptyMap()
-        private set
     var scenes: Map<String, Map<String, Float>> = emptyMap() // how loud each layer of the music is
         private set
     var phrases: Map<String, Phrase> = emptyMap()
         private set
-    var guests: List<String> = emptyList()
-        private set
-    var bits: List<Bit> = emptyList()
-        private set
-    var after: Map<String, List<String>> = emptyMap()
-        private set
-    var forgive: Map<String, String> = emptyMap()
-        private set
-    var reels: Map<String, String> = emptyMap()
+    var reels: List<String> = emptyList()
         private set
     var spin: Map<String, String> = emptyMap()
         private set
     var capsules: List<Capsule> = emptyList()
         private set
-    var hello: List<String> = emptyList()
+    var say: Map<String, List<String>> = emptyMap() // Daifuku's lines picked by chance
         private set
-    var bye: List<String> = emptyList()
-        private set
-    var youFirst: List<String> = emptyList()
+    var streak: Map<String, String> = emptyMap()
         private set
     var gaps: List<Int> = emptyList()
         private set
-    var episodes: List<Episode> = emptyList()
+    var lessons: List<Lesson> = emptyList()
         private set
 
     @Volatile var ready = false
         private set
 
     private fun JSONArray.strings() = List(length()) { getString(it) }
+    private fun <T> JSONArray.rows(f: JSONArray.() -> T): List<T> = List(length()) { getJSONArray(it).f() }
     private fun <T> JSONObject.map(f: JSONObject.(String) -> T): Map<String, T> {
         val m = LinkedHashMap<String, T>()
         for (k in keys()) m[k] = f(k)
@@ -88,7 +88,7 @@ object KiriBook {
 
     private fun sounds(o: JSONObject) = o.map { k ->
         val a = getJSONArray(k)
-        KiriSound(k, a.getString(0), a.getDouble(1), a.getDouble(2).toFloat(), if (a.length() > 3) a.getDouble(3) else 0.0)
+        KiriSound(k, a.getString(0), a.getDouble(1), a.getDouble(2).toFloat(), a.optDouble(3, 0.0), a.optInt(4))
     }
 
     @Synchronized
@@ -101,28 +101,22 @@ object KiriBook {
         said = sounds(b.getJSONObject("said"))
         sung = sounds(b.getJSONObject("sung"))
         voices = b.getJSONObject("voices").map { getString(it) }
-        pan = b.getJSONObject("pan").map { getDouble(it).toFloat() }
         scenes = b.getJSONObject("scenes").map { name -> getJSONObject(name).map { getDouble(it).toFloat() } }
         phrases = b.getJSONObject("phrases").map { k ->
             val p = getJSONObject(k)
             val beats = p.getJSONArray("beats")
-            Phrase(k, p.getString("ja"), p.getString("ro"), p.getString("en"), (0 until beats.length()).sumOf { beats.getInt(it) }, p.getJSONArray("yell").strings())
+            Phrase(k, p.getString("ja"), p.getString("ro"), p.getString("en"), (0 until beats.length()).sumOf { beats.getInt(it) },
+                p.getJSONArray("parts").rows { Part(getString(0), getString(1), getString(2), getString(3), getString(4)) },
+                p.getJSONArray("sits").rows { getString(0) to getString(1) }, p.getJSONArray("yell").strings(), p.getString("remind"),
+                p.getString("note"), p.optString("over").ifEmpty { null })
         }
-        guests = b.getJSONArray("guests").strings()
-        val bs = b.getJSONArray("bits")
-        bits = List(bs.length()) { i -> bs.getJSONArray(i).let { Bit(it.getString(0), it.getString(1), it.getString(2), it.getString(3), it.getString(4)) } }
-        after = b.getJSONObject("after").map { getJSONArray(it).strings() }
-        forgive = b.getJSONObject("forgive").map { getString(it) }
-        reels = b.getJSONObject("reels").map { getString(it) }
+        reels = b.getJSONArray("reels").strings()
         spin = b.getJSONObject("spin").map { getString(it) }
-        val cs = b.getJSONArray("capsules")
-        capsules = List(cs.length()) { i -> cs.getJSONArray(i).let { Capsule(it.getString(0), it.getInt(1), it.getString(2), it.getString(3)) } }
-        hello = b.getJSONArray("hello").strings()
-        bye = b.getJSONArray("bye").strings()
-        youFirst = b.getJSONArray("youFirst").strings()
+        capsules = b.getJSONArray("capsules").rows { Capsule(getString(0), getInt(1), getString(2), getString(3)) }
+        say = b.getJSONObject("say").map { getJSONArray(it).strings() }
+        streak = b.getJSONObject("streak").map { getString(it) }
         gaps = b.getJSONArray("gaps").let { a -> List(a.length()) { a.getInt(it) } }
-        val es = b.getJSONArray("episodes")
-        episodes = List(es.length()) { i -> es.getJSONObject(i).let { Episode(it.getString("title"), it.getJSONArray("teaches").strings(), it.getJSONArray("steps")) } }
+        lessons = b.getJSONArray("lessons").let { a -> List(a.length()) { i -> a.getJSONObject(i).let { Lesson(it.getString("title"), it.getString("key"), it.getJSONArray("steps")) } } }
         ready = true
     }
 }
@@ -146,6 +140,10 @@ object KiriState {
             Log.w(ScouterService.TAG, "kiri: the progress file cannot be read (${it.message}): kept as kiri.bad.json")
             f.renameTo(File(c.filesDir, "kiri.bad.json"))
         }
+        // The first version's episodes taught two phrases at once: the small lessons start at the first one. Prizes,
+        // points and choices stay.
+        if (j.optInt("v") < 2) for (k in listOf("phrases", "drives", "episodes", "told")) j.remove(k)
+        j.put("v", 2)
         file = f
     }
 
@@ -161,29 +159,72 @@ object KiriState {
 
     private fun obj(o: JSONObject, k: String) = o.optJSONObject(k) ?: JSONObject().also { o.put(k, it) }
     private fun list(k: String) = j.optJSONArray(k) ?: JSONArray().also { j.put(k, it) }
+    private fun strings(k: String) = list(k).let { a -> List(a.length()) { a.getString(it) } }
     private fun phraseJson(key: String) = obj(obj(j, "phrases"), key)
+
+    private fun keep(k: String, v: Any) {
+        j.put(k, v)
+        version++
+        save()
+    }
 
     val drives: Int
         @Synchronized get() = j.optInt("drives") // finished
-    val episodes: Int
-        @Synchronized get() = j.optInt("episodes") // finished: the lanterns lit
+    val lessons: Int
+        @Synchronized get() = j.optInt("lessons") // learned: the lanterns lit
+    val lastLesson: Int
+        @Synchronized get() = j.optInt("last", lessons - 1) // the one Back and "Repeat lesson" play; -1: none yet
     val light: Int
         @Synchronized get() = j.optInt("light") // the points
     val prizes: List<String>
-        @Synchronized get() = list("prizes").let { a -> List(a.length()) { a.getString(it) } }
+        @Synchronized get() = strings("prizes")
 
     var voice: String
         @Synchronized get() = j.optString("voice", "11")
-        @Synchronized set(v) { j.put("voice", v); version++; save() }
-    var level: String // calm, arcade, pachinko
+        @Synchronized set(v) = keep("voice", v)
+    var level: String // the rewards: calm, arcade, pachinko
         @Synchronized get() = j.optString("level", "arcade")
-        @Synchronized set(v) { j.put("level", v); version++; save() }
+        @Synchronized set(v) = keep("level", v)
+    var music: String // under the voices: soft, medium, loud
+        @Synchronized get() = j.optString("music", "soft")
+        @Synchronized set(v) = keep("music", v)
+    var little: Boolean // stops after each drive
+        @Synchronized get() = j.optBoolean("little", true)
+        @Synchronized set(v) = keep("little", v)
     var told: Boolean // the rules were shown once
         @Synchronized get() = j.optBoolean("told")
-        @Synchronized set(v) { j.put("told", v); save() }
+        @Synchronized set(v) = keep("told", v)
     var words: Boolean
         @Synchronized get() = j.optBoolean("words", true)
-        @Synchronized set(v) { j.put("words", v); version++; save() }
+        @Synchronized set(v) = keep("words", v)
+
+    // Days in a row with a drive, up to today (or up to yesterday: today can still be added). No guilt, no reminders.
+    @Synchronized
+    fun streak(withToday: Boolean = false): Int {
+        val days = strings("days").toSet()
+        var d = LocalDate.now()
+        var n = 0
+        if (withToday || d.toString() in days) n++
+        d = d.minusDays(1)
+        while (d.toString() in days) {
+            n++
+            d = d.minusDays(1)
+        }
+        return n
+    }
+
+    val today: Boolean // a drive was finished today
+        @Synchronized get() = LocalDate.now().toString() in strings("days")
+
+    // A new phrase by itself: one a day, after a practice drive of the last one, and not while that one is still hard.
+    @Synchronized
+    fun readyForNew(): Boolean {
+        val n = lessons
+        if (n >= KiriBook.lessons.size) return false
+        if (n == 0) return true
+        val hard = (phrase(KiriBook.lessons[n - 1].key)?.back ?: 0) >= 3
+        return !hard && j.optInt("since") >= 1 && LocalDate.now().toString() != j.optString("taught")
+    }
 
     @Synchronized
     fun phrase(key: String): Phrase? {
@@ -230,25 +271,36 @@ object KiriState {
 
     @Synchronized
     fun finished(d: KiriDrive) {
+        if (d.counted) return
+        d.counted = true
+        val today = LocalDate.now().toString()
         j.put("drives", max(drives, d.n))
-        if (d.episode >= 0) j.put("episodes", max(episodes, d.episode + 1))
-        d.prize?.let { won(it) }
-        if (d.episode < 0) for ((k, n) in d.heard) if (n >= 3) { // a Back is answered once the phrase has come round again
-            val p = phraseJson(k)
-            p.put("back", max(p.optInt("back") - 2, 0))
+        if (today !in strings("days")) list("days").put(today)
+        if (d.lesson >= 0) {
+            if (d.lesson == lessons) j.put("lessons", lessons + 1).put("taught", today).put("since", 0)
+            j.put("last", d.lesson)
+        } else {
+            j.put("since", j.optInt("since") + 1)
+            for ((k, n) in d.heard) if (n >= 3) { // a Back is answered once the phrase has come round again
+                val p = phraseJson(k)
+                p.put("back", max(p.optInt("back") - 2, 0))
+            }
         }
+        d.prize?.let { won(it) }
         version++
         save()
     }
 }
 
-class KiriDrive(val n: Int, seed: Long = System.nanoTime()) {
+// lesson: which one, or PRACTICE. last: the show stops after it.
+class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = System.nanoTime()) {
     class Event(val at: Double, val sound: KiriSound, val gain: Float, val pan: Float, val voice: Boolean) {
         val from = (at * KiriBook.RATE).toLong()
         val to = from + (sound.seconds * KiriBook.RATE).toLong() + 2400
     }
 
-    // key: a phrase said here. show: the phrase to put on the screen. mode: what you do meanwhile.
+    // key: a phrase said here. show: the phrase ("wait") or the piece ("wait/1") to put on the screen. mode: what you
+    // do meanwhile.
     class Cue(val at: Double, val who: String, val text: String, val key: String?, val show: String?, val mode: Int)
     class Turn(val at: Double, val layers: Map<String, Float>, val fade: Double)
     class Fire(val at: Double, val level: Float)
@@ -256,7 +308,7 @@ class KiriDrive(val n: Int, seed: Long = System.nanoTime()) {
     private val rng = Random(seed)
     private val book = KiriBook
     private val ren = "ren" + KiriState.voice.let { if (it in book.voices) it else "11" }
-    private val casino = mapOf("calm" to 0.4f, "pachinko" to 1.15f)[KiriState.level] ?: 1f
+    private val casino = mapOf("calm" to 0.4f, "pachinko" to 1.15f)[KiriState.level] ?: 0.75f
     private val shiny = KiriState.level == "pachinko"
 
     val events = ArrayList<Event>()
@@ -265,33 +317,32 @@ class KiriDrive(val n: Int, seed: Long = System.nanoTime()) {
     val fires = ArrayList<Fire>()
     val parts = ArrayList<Double>() // where a scene starts: two quick Nexts go there
     val heard = LinkedHashMap<String, Int>()
-    val episode: Int // -1: an encore
-    val title: String
+    val title: String = titleOf(lesson)
     var prize: String? = null
         private set
+    @Volatile var counted = false // KiriState has it
     var missing = 0 // lines the book has no sound for (a check looks at this)
         private set
     val seconds: Double
 
     private var t = 0.0
     private var run = 0
-    private var cast = emptyList<String>()
+    private val sits = HashMap<String, ArrayDeque<Pair<String, String>>>()
     private val known: List<String>
 
     init {
-        episode = episodeOf(n)
-        title = titleOf(n)
-        val taught = book.episodes.filterIndexed { i, _ -> 2 * i + 1 < n }.flatMap { it.teaches }
-        known = book.phrases.keys.filter { it in taught || KiriState.phrase(it) != null }.ifEmpty { book.episodes[0].teaches }
+        val met = book.lessons.take(if (lesson >= 0) lesson else max(KiriState.lessons, 1)).map { it.key }
+        val inside = met.mapNotNull { book.phrases.getValue(it).over }
+        known = met.filter { it !in inside }
         scene("sneak", 0.0, 1.2)
-        cue("ren", "ラジオ霧。")
-        fx("tune_in")
-        t = BEAT / 2
-        t += put(line("ren", "こちらは、ラジオ、きり。", "0.92"), "ren", 1f) + 0.1
-        if (episode >= 0) play(book.episodes[episode].steps) else encore()
+        cue("snd", STATION)
+        fx("tune_in", gain = 0.8f)
+        t = 2 * BEAT
+        if (!KiriState.today) book.streak[KiriState.streak(withToday = true).toString()]?.let { cat(it) }
+        if (lesson >= 0) play(book.lessons[lesson].steps) else practice()
         snap(BEAT)
         scene("off", t, 1.5 * BEAT)
-        fx("lift", t, 0.8f)
+        fx("lift", t, 0.6f)
         seconds = t + 1.6 * BEAT
         events.sortBy { it.from }
         cues.sortBy { it.at }
@@ -310,15 +361,13 @@ class KiriDrive(val n: Int, seed: Long = System.nanoTime()) {
         snap(BAR)
         if (t - from < 0.3) t += BAR
         val long = t - from >= 2 * BEAT
-        fx(if (long) "fill" else "lift", t - (if (long) 2 * BEAT else BEAT), 0.9f)
+        fx(if (long) "fill" else "lift", t - (if (long) 2 * BEAT else BEAT), 0.6f)
     }
 
     // ---- parts
 
-    private fun name(who: String) = if (who == "ren") ren else who
-
     private fun line(who: String, text: String, speed: String = "1.0"): KiriSound? {
-        val s = book.said["${name(who)}|$speed|$text"]
+        val s = book.said["${if (who == "ren") ren else who}|$speed|$text"]
         if (s == null) {
             missing++
             Log.w(ScouterService.TAG, "kiri: no sound for $who $speed $text")
@@ -326,9 +375,9 @@ class KiriDrive(val n: Int, seed: Long = System.nanoTime()) {
         return s
     }
 
-    private fun put(s: KiriSound?, who: String, gain: Float, at: Double = t): Double {
+    private fun put(s: KiriSound?, gain: Float, at: Double = t): Double {
         if (s == null) return 0.5
-        events += Event(max(at, 0.0), s, gain, book.pan[who] ?: 0f, true)
+        events += Event(max(at, 0.0), s, gain, 0f, true)
         return s.seconds
     }
 
@@ -343,7 +392,7 @@ class KiriDrive(val n: Int, seed: Long = System.nanoTime()) {
     }
 
     // A right answer, or a phrase well heard: two notes up, each one in a row a step higher.
-    private fun yes(at: Double = t, gain: Float = 0.8f) {
+    private fun yes(at: Double = t, gain: Float = 0.6f) {
         run = min(run + 1, 15)
         fx("yes_%02d".format(java.util.Locale.ROOT, run), at, gain)
         if (shiny) fx("coins", at + SIX, 0.3f)
@@ -359,76 +408,152 @@ class KiriDrive(val n: Int, seed: Long = System.nanoTime()) {
         turns += Turn(if (at.isNaN()) t else at, book.scenes[name] ?: emptyMap(), fade)
     }
 
-    private fun ja(key: String) = book.phrases.getValue(key).ja
+    private fun phrase(key: String) = book.phrases.getValue(key)
+    private fun piece(key: String, i: Int) = phrase(key).parts[i]
     private fun <T> pick(l: List<T>) = l[rng.nextInt(l.size)]
 
     // ---- lines
 
-    private fun speak(who: String, text: String, speed: String = "1.0", hit: Boolean = false, rest: Double = 0.0, key: String? = null) {
+    private fun speak(who: String, text: String, speed: String = "1.0", hit: Boolean = false, key: String? = null, show: String? = key, mode: Int = LISTEN) {
         val s = line(who, text, speed)
         snap(if (hit) 2 * SIX else SIX)
-        cue(who, text, key)
+        cue(who, text, key, show = show, mode = mode)
         if (hit) {
             yes()
             t += SIX
         }
-        t += put(s, who, 1f) + 0.1 + rest * BEAT
+        t += put(s, 1f) + 0.1
     }
 
-    private fun cat(text: String, rest: Double = 0.0) = speak("cat", text, rest = rest)
-    private fun say(key: String, who: String = "ren", speed: String = "1.0", hit: Boolean = false) = speak(who, ja(key), speed, hit, key = key)
+    private fun cat(text: String, show: String? = null, mode: Int = LISTEN) = speak("cat", text, show = show, mode = mode)
+    private fun one(what: String) = cat(pick(book.say.getValue(what)))
+    private fun say(key: String, speed: String = "1.0", hit: Boolean = false) = speak("ren", phrase(key).ja, speed, hit, key)
+    private fun part(key: String, i: Int, speed: String = "1.0", hit: Boolean = false, mode: Int = LISTEN) =
+        speak("ren", piece(key, i).ja + "。", speed, hit, show = "$key/$i", mode = mode)
 
-    private fun yourTurn(key: String) {
+    // The bell, and a gap that is yours.
+    private fun yourTurn(show: String?, beats: Int = 6, mode: Int = TURN, text: String = YOURS) {
         snap(2 * SIX)
-        cue("snd", YOURS, show = key, mode = TURN)
-        fx("cue", gain = 0.9f)
-        t += BAR
+        cue("snd", text, show = show, mode = mode)
+        fx("cue", gain = 0.8f)
+        t += beats * BEAT
     }
 
-    private fun bell() {
+    // ---- explaining: what a piece means, how it sounds, tapped out on the beat, you, and once more
+
+    private fun explain(key: String, i: Int) {
+        val p = piece(key, i)
+        val show = "$key/$i"
+        part(key, i, "0.8")
+        cat(p.says, show)
+        cat("It sounds like: ${p.sounds}.", show)
         snap(2 * SIX)
-        cue("snd", BELL, mode = TURN)
-        fx("cue", gain = 0.9f)
-        t += 2 * BEAT
+        cue("ren", p.ja, show = show, mode = TAP)
+        val s = book.sung["$ren|tap|${p.ja}"]
+        if (s == null) missing++ else put(s, 1f, t - s.lead)
+        val count = s?.count ?: 4
+        for (k in 0 until count) fx("tick", t + k * 2 * SIX, 0.4f)
+        t += (count + 1) * 2 * SIX
+        yourTurn(show, 4)
+        part(key, i, hit = true)
     }
 
-    // A guest wants something and Ren has the phrase for it. ask: you go first. flip: the phrase, then the guest.
-    private fun bit(key: String, guest: String, ask: Boolean = false, flip: Boolean = false) {
-        val b = book.bits.firstOrNull { it.key == key && it.guest == guest } ?: return
-        cat(b.what)
-        if (flip) {
-            say(key, hit = true)
-            speak(guest, b.line)
-        } else {
-            speak(guest, b.line)
-            if (ask) yourTurn(key)
-            say(key, hit = true)
-        }
-        cat(b.joke)
+    // ---- the questions: think, then hear it
+
+    // What does this mean?
+    private fun mean(key: String, i: Int) {
+        part(key, i, "0.9", mode = MEAN)
+        yourTurn("$key/$i", 4, MEAN)
+        yes()
+        cat(piece(key, i).en.replaceFirstChar { it.uppercaseChar() } + ".", "$key/$i")
+    }
+
+    // How do you say this?
+    private fun how(key: String, i: Int) {
+        val en = piece(key, i).en
+        cat("How do you say: $en?", "$key/$i", HOW)
+        yourTurn("$key/$i", 5, HOW)
+        part(key, i, hit = true)
+    }
+
+    // Which of the two means this?
+    private fun which(key: String, i: Int, j: Int) {
+        val en = piece(key, i).en
+        val first = rng.nextBoolean()
+        cat("Which one means: $en?", "$key/$i", WHICH)
+        val (a, b) = if (first) i to j else j to i
+        speak("ren", piece(key, a).ja + "。", "0.9", show = "$key/$i", mode = WHICH)
+        snap(BEAT)
+        speak("ren", piece(key, b).ja + "。", "0.9", show = "$key/$i", mode = WHICH)
+        yourTurn("$key/$i", 3, WHICH)
+        yes()
+        cat(pick(book.say.getValue(if (first) "first" else "second")), "$key/$i")
+    }
+
+    private fun ask(key: String) {
+        val i = rng.nextInt(phrase(key).parts.size)
+        if (rng.nextBoolean()) mean(key, i) else how(key, i)
+    }
+
+    // Something happens, you say the phrase, then Ren does. Never the same one twice in a drive.
+    private fun sit(key: String) {
+        val left = sits.getOrPut(key) { ArrayDeque() }
+        if (left.isEmpty()) left.addAll(phrase(key).sits.shuffled(rng))
+        val (what, joke) = left.removeFirst()
+        cat(what, mode = QUIZ)
+        yourTurn(key, mode = QUIZ)
+        say(key, hit = true)
+        cat(joke)
+    }
+
+    private fun remind(key: String) {
+        say(key, "0.9")
+        cat(phrase(key).remind, key)
     }
 
     // ---- what comes back, and when
 
     // The phrases to bring back: overdue first. Back on the wheel brings one sooner, Next sends it away for longer.
-    private fun due(count: Int, skip: List<String> = emptyList()): List<String> {
+    private fun due(count: Int): List<String> {
         val today = LocalDate.now()
-        val ranked = known.filter { it !in skip }.map { k ->
+        val ranked = known.map { k ->
             val p = KiriState.phrase(k)
             val days = p?.days?.keys?.sorted() ?: emptyList()
             val since = days.lastOrNull()?.let { ChronoUnit.DAYS.between(LocalDate.parse(it), today).toDouble() } ?: 2.0
             val gap = if (days.isEmpty()) 1 else book.gaps[min(days.size + (p?.next ?: 0) / 2, book.gaps.size) - 1]
             k to since / gap + 0.5 * min(p?.back ?: 0, 4) - 0.02 * (p?.times ?: 0) + rng.nextDouble() * 0.4
         }.sortedByDescending { it.second }.map { it.first }
-        return if (ranked.isEmpty()) ranked else List(count) { ranked[it % ranked.size] }
+        return List(count) { ranked[it % ranked.size] }
     }
 
-    private fun recall(key: String) {
-        val options = book.bits.filter { it.key == key }
-        if (options.isNotEmpty()) return bit(key, pick(options).guest, ask = true)
-        cat(pick(book.phrases.getValue(key).yells)) // no scene of its own: a prompt does it
-        yourTurn(key)
-        say(key, hit = true)
-        cat(book.phrases.getValue(key).en)
+    // Nothing new: one or two phrases that are due. Each is said and explained first, then come the questions.
+    private fun practice() {
+        val (a, b) = due(2)
+        scene("sneak")
+        one("hello")
+        scene("walk")
+        remind(a)
+        one("quiz")
+        ask(a)
+        ask(a)
+        sit(a)
+        if (b != a) {
+            one("also")
+            remind(b)
+            ask(b)
+        }
+        sit(b)
+        one("nice")
+        spin()
+        song(a)
+        one("last")
+        if (b != a) {
+            one("quick")
+            quick(a, b)
+        } else sit(b)
+        one("prize")
+        capsule()
+        end()
     }
 
     // ---- set pieces
@@ -438,29 +563,28 @@ class KiriDrive(val n: Int, seed: Long = System.nanoTime()) {
         scene("along")
         for ((i, speed) in listOf("0.8", "0.9", "1.0").withIndex()) {
             snap(2 * SIX)
-            cue("ren", ja(key), key, mode = ALONG)
-            fx("cue", gain = 0.8f)
+            cue("ren", phrase(key).ja, key, mode = ALONG)
+            fx("cue", gain = 0.7f)
             t += BEAT / 2
-            t += put(line("ren", ja(key), speed), "ren", 1f) + 0.05
+            t += put(line("ren", phrase(key).ja, speed), 1f) + 0.05
             snap(SIX)
             yes()
             if (fire != null) {
-                fx("sizzle")
+                fx("sizzle", gain = 0.7f)
                 fires += Fire(t, fire[i].toFloat())
             }
             t += BEAT
         }
-        fx("coins", gain = 0.8f)
-        speak("ren", "お見事でございます。")
-        cat("Well done, he says.")
+        fx("coins", gain = 0.7f)
+        one("nice")
         scene("walk")
     }
 
-    // Reels to follow by ear: each stops on a word, on the beat, and Daifuku calls it on the next.
+    // Reels to follow by ear: each stops on the beat.
     private fun spin() {
         val luck = rng.nextDouble()
         val kind = if (luck < 0.3) "three" else if (luck < 0.8) "two" else "none"
-        val s = book.reels.keys.shuffled(rng)
+        val s = book.reels.shuffled(rng)
         val got = when (kind) {
             "three" -> listOf(s[0], s[0], s[0])
             "two" -> listOf(s[0], s[0], s[1])
@@ -471,96 +595,73 @@ class KiriDrive(val n: Int, seed: Long = System.nanoTime()) {
         cue("snd", REELS)
         for ((i, sym) in got.withIndex()) {
             val ticks = if (i == 0) 8 else 4
-            for (k in 0 until ticks) fx("tick", t + k * SIX)
+            for (k in 0 until ticks) fx("tick", t + k * SIX, 0.8f)
             t += ticks * SIX
-            cue("ren", sym)
-            fx(if (got.take(i + 1).all { it == got[0] }) listOf("yes_04", "yes_06", "yes_10")[i] else "yes_02", gain = 0.75f)
-            put(line("ren", "$sym。"), "ren", 1f, t + SIX / 2)
-            put(line("cat", book.reels.getValue(sym)), "cat", 1f, t + BEAT)
+            cue("cat", sym)
+            fx(if (got.take(i + 1).all { it == got[0] }) listOf("yes_04", "yes_06", "yes_10")[i] else "yes_02", gain = 0.6f)
+            put(line("cat", sym), 1f, t + SIX / 2)
             t += 2 * BEAT
         }
         cue("snd", if (kind == "three") JACKPOT else "the spin")
-        fx(mapOf("three" to "jackpot", "two" to "cascade").getOrDefault(kind, "soclose"))
-        if (kind == "three") cheer(t + BAR)
+        fx(mapOf("three" to "jackpot", "two" to "cascade").getOrDefault(kind, "soclose"), gain = 0.85f)
         t += mapOf("three" to 7, "two" to 3).getOrDefault(kind, 2) * BEAT
         cat(book.spin.getValue(kind))
         scene("walk")
     }
 
-    private fun cheer(at: Double) {
-        for ((i, g) in GANG.withIndex()) put(line(g, "おめでとうございます。"), g, 0.55f, at + 0.03 * i)
+    private fun sing(key: String, at: Double, gain: Float = 1f) {
+        val s = book.sung["$ren|${phrase(key).ja.trimEnd('。')}"]
+        if (s == null) missing++ else put(s, gain, at - s.lead)
     }
 
-    private fun sing(who: String, key: String, at: Double, gain: Float) {
-        val s = book.sung["${name(who)}|$key"]
-        if (s == null) missing++ else put(s, who, gain, at - s.lead)
-    }
-
-    // Ren's tune. One phrase: he sings, you sing, the inn joins in. Two: Ren sings the first and they answer.
-    private fun song(a: String, b: String?) {
+    // Ren's tune: he sings, you sing, then together.
+    private fun song(key: String) {
         bar()
-        val all = listOf("ren") + GANG
-        val r = listOf("ren")
-        val you = null to emptyList<String>()
-        val tune = "" to emptyList<String>()
-        val plan: List<Pair<String?, List<String>>> = if (b != null && b != a) listOf(tune, a to r, b to GANG.drop(1), a to r, you, a to r, b to GANG, you,
-            a to r, b to GANG, a to all, b to all)
-        else listOf(tune, tune, a to r, a to r, you, a to r, you, a to listOf("ren", "samurai"), a to listOf("ren", "tanuki", "lady"), a to all, a to all)
+        val plan = listOf("tune", "ren", "ren", "you", "ren", "you", "ren", "ren")
         scene("song", fade = 0.02)
-        var yours = 0
-        for ((i, p) in plan.withIndex()) {
-            val (key, who) = p
-            if (key == null) {
-                turns += Turn(t, book.scenes.getValue("yours"), 0.05)
-                turns += Turn(t + BAR, book.scenes.getValue("song"), 0.05)
-                cue("snd", YOURS, show = a, mode = TURN)
-                if (yours++ == 0) put(line("cat", "Your turn!"), "cat", 0.9f, t - 0.75)
-            } else if (key.isEmpty()) cue("snd", "the tune")
-            else {
-                cue(who[0], ja(key), key, t - 0.15, mode = ALONG)
-                for ((k, w) in who.withIndex()) sing(w, key, t + 0.010 * k, floatArrayOf(1f, 0.8f, 0.66f, 0.58f)[who.size - 1])
-                // a short phrase leaves half a bar: it echoes
-                if (book.phrases.getValue(key).sixteenths <= 8) sing(if (who.size > 1) who.last() else "tanuki", key, t + 2 * BEAT, 0.55f)
-                if (plan.size - i == 2) put(line("cat", "Everybody!"), "cat", 0.9f, t - 0.75)
+        for ((i, who) in plan.withIndex()) {
+            when (who) {
+                "tune" -> cue("snd", "the tune")
+                "you" -> {
+                    turns += Turn(t, book.scenes.getValue("yours"), 0.05)
+                    turns += Turn(t + BAR, book.scenes.getValue("song"), 0.05)
+                    cue("snd", YOURS, show = key, mode = TURN)
+                    if (plan.indexOf("you") == i) put(line("cat", "Your turn!"), 0.9f, t - 0.75)
+                }
+                else -> {
+                    cue("ren", phrase(key).ja, key, t - 0.15, mode = ALONG)
+                    sing(key, t)
+                    if (phrase(key).sixteenths <= 8) sing(key, t + 2 * BEAT, 0.6f) // a short one leaves half a bar: it echoes
+                    if (plan.size - i == 2) put(line("cat", "Everybody!"), 0.9f, t - 0.75)
+                }
             }
             t += BAR
         }
-        fx("cascade", gain = 0.8f)
+        fx("cascade", gain = 0.7f)
         yes()
         scene("walk", fade = 0.3)
         t += 1.5 * BEAT
     }
 
-    // Daifuku yells a situation. First there is a gap for you, then it speeds up; on the music's half bars.
-    private fun lightning(keys: List<String>, old: Int) {
+    // Four prompts, two phrases, a gap for you each time; on the music's bars.
+    private fun quick(vararg keys: String) {
         bar()
         scene("rush", fade = 0.02)
-        cue("snd", "lightning round")
-        fx("jackpot", gain = 0.35f)
+        cue("snd", "quick round")
         t += BAR
-        val qs = ArrayList(keys.distinct().flatMap { k -> book.phrases.getValue(k).yells.shuffled(rng).take(if (old < 4) 4 else 3).map { k to it } }.shuffled(rng))
-        for ((j, k) in due(old, keys).withIndex()) qs.add(min(3 + 2 * j, qs.size), k to pick(book.phrases.getValue(k).yells))
-        run = max(run, 4)
-        for ((i, q) in qs.withIndex()) {
-            val (key, yell) = q
+        for ((key, yell) in keys.flatMap { k -> phrase(k).yells.shuffled(rng).take(2).map { k to it } }.shuffled(rng)) {
             val s = line("cat", yell)
             cue("cat", yell, mode = QUIZ)
-            put(s, "cat", 1f)
-            val beats = ceil((s?.seconds ?: 1.0) / BEAT - 0.1)
-            if (i < 4) { // a gap that is yours
-                fx("cue", t + beats * BEAT, 0.7f)
-                t += 6 * BEAT
-            } else t += (if (i >= qs.size - 3 && beats <= 2) 2 else 4) * BEAT // then faster
-            val who = if (i % 3 != 2) "ren" else pick(GANG)
-            cue(who, ja(key), key, t - 0.15)
-            sing(who, key, t, 1f)
-            yes(gain = 0.65f)
-            if (i >= 5) fx("coins", t + 2 * BEAT, 0.35f)
+            put(s, 1f)
+            fx("cue", t + ceil((s?.seconds ?: 1.0) / BEAT - 0.1) * BEAT, 0.7f)
+            t += 2 * BAR
+            cue("ren", phrase(key).ja, key, t - 0.15)
+            sing(key, t)
+            yes(gain = 0.5f)
             t += BAR
         }
         cue("snd", JACKPOT)
-        fx("jackpot")
-        cheer(t + BAR)
+        fx("jackpot", gain = 0.85f)
         scene("walk", t + 2 * BEAT, 2 * BEAT)
         t += 7 * BEAT
     }
@@ -568,7 +669,7 @@ class KiriDrive(val n: Int, seed: Long = System.nanoTime()) {
     private fun lantern(text: String) {
         snap(2 * SIX)
         cue("snd", LANTERN)
-        fx("lantern")
+        fx("lantern", gain = 0.8f)
         t += 3 * BEAT
         cat(text)
     }
@@ -581,7 +682,7 @@ class KiriDrive(val n: Int, seed: Long = System.nanoTime()) {
         scene("sneak")
         snap(BEAT)
         cue("snd", CAPSULE)
-        fx("capsule")
+        fx("capsule", gain = 0.8f)
         t += 2 * BEAT
         fx("reveal_" + got.tier)
         t += (mapOf("N" to 1.0, "R" to 1.5, "SR" to 2.0, "SSR" to 4.0, "UR" to 9.0)[got.tier] ?: 1.0) * BEAT
@@ -589,69 +690,42 @@ class KiriDrive(val n: Int, seed: Long = System.nanoTime()) {
         cat(got.says)
     }
 
-    private fun goodbye(lines: List<String>) {
-        speak("ren", "またのお越しを、お待ちしております。")
-        for (l in lines) cat(l)
-    }
+    private fun end() = one(if (last) "enough" else "more")
 
-    // No new phrases: whatever is due, in new mouths, and you go first.
-    private fun encore() {
-        scene("sneak")
-        cat(pick(book.hello))
-        scene("walk")
-        val due = due(4)
-        for (i in 0 until 3) recall(due[i])
-        cat("Smooth. Suspiciously smooth. Have a spin.")
-        spin()
-        song(due[0], due[1])
-        scene("walk")
-        recall(due[3])
-        cat("Lightning! Everything you know is in here. Which is a lot, by the way.")
-        lightning(due.take(2), 5)
-        cat("One capsule. Don't let the raccoon see.")
-        capsule()
-        goodbye(listOf(pick(book.bye)))
-    }
-
-    // ---- an episode, step by step
-
-    private fun who(s: String) = if (s.startsWith("$")) cast.getOrElse(s.drop(1).toInt()) { book.guests[0] } else s
+    // ---- a lesson, step by step
 
     private fun play(steps: JSONArray) {
-        for (i in 0 until steps.length()) {
-            val cast3 = steps.optJSONArray(i)
-            if (cast3 != null) { // who is on tonight
-                cast = book.guests.filter { it != cast3.getString(2) }.shuffled(rng).take(cast3.getInt(1))
-                continue
-            }
-            val s = steps.getJSONObject(i)
-            val rest = s.optDouble("rest", 0.0)
-            val key = if (s.isNull("key")) null else s.optString("key").ifEmpty { null }
+        for (n in 0 until steps.length()) {
+            val s = steps.getJSONObject(n)
+            val key = s.optString("key")
+            val i = s.optInt("i")
             val speed = s.optDouble("speed", 1.0).toString()
             when (val op = s.getString("op")) {
                 "scene" -> scene(s.getString("name"))
                 "fire" -> fires += Fire(t, s.getDouble("level").toFloat())
-                "cat" -> cat(s.getString("text"), rest)
-                "ja" -> speak(who(s.getString("who")), s.getString("text"), speed, rest = rest, key = key)
-                "say" -> say(key!!, who(s.optString("who", "ren")), speed, s.optBoolean("hit"))
-                "bit" -> bit(key!!, who(s.getString("guest")), s.optBoolean("ask"), s.optBoolean("flip"))
-                "along" -> along(key!!, s.optJSONArray("fire")?.let { f -> List(f.length()) { f.getDouble(it) } })
+                "cat" -> cat(s.getString("text"))
+                "one" -> one(s.getString("what"))
+                "say" -> say(key, speed, s.optBoolean("hit"))
+                "part" -> part(key, i, speed)
+                "piece" -> explain(key, i)
+                "mean" -> mean(key, i)
+                "how" -> how(key, i)
+                "which" -> which(key, i, s.getInt("j"))
+                "sit" -> sit(key)
+                "turn" -> yourTurn(key)
+                "bell" -> yourTurn(null, 2, text = BELL)
+                "along" -> along(key, s.optJSONArray("fire")?.let { f -> List(f.length()) { f.getDouble(it) } })
                 "spin" -> spin()
-                "song" -> song(s.getString("a"), s.optString("b").ifEmpty { null })
-                "lightning" -> lightning(s.getJSONArray("keys").let { a -> List(a.length()) { a.getString(it) } }, s.optInt("old"))
+                "song" -> song(key)
                 "lantern" -> lantern(s.getString("text"))
                 "capsule" -> capsule()
-                "bell" -> bell()
-                "review" -> for (k in due(s.optInt("n", 1), book.episodes[episode].teaches)) {
-                    cat(pick(book.youFirst))
-                    recall(k)
+                "warm" -> {
+                    one("warm")
+                    val k = due(1)[0]
+                    remind(k)
+                    sit(k)
                 }
-                "after" -> book.after.getValue(who(s.getString("guest"))).let {
-                    speak(who(s.getString("guest")), it[0])
-                    cat(it[1])
-                }
-                "forgive" -> cat(book.forgive.getValue(who(s.getString("guest"))))
-                "bye" -> goodbye(s.getJSONArray("lines").let { a -> List(a.length()) { a.getString(it) } })
+                "end" -> end()
                 else -> Log.w(ScouterService.TAG, "kiri: unknown step $op")
             }
         }
@@ -690,10 +764,18 @@ class KiriDrive(val n: Int, seed: Long = System.nanoTime()) {
     }
 
     companion object {
+        const val PRACTICE = -1
+
         const val LISTEN = 0
-        const val ALONG = 1 // say it with them
+        const val ALONG = 1 // say it with Ren
         const val TURN = 2 // say it alone
-        const val QUIZ = 3 // Daifuku yells a situation: what do you say?
+        const val QUIZ = 3 // something happens: what do you say?
+        const val MEAN = 4 // what does this mean?
+        const val HOW = 5 // how do you say this?
+        const val WHICH = 6 // which of the two is it?
+        const val TAP = 7 // tapped out, sound by sound
+
+        const val STATION = "the station"
         const val BELL = "the bell"
         const val REELS = "the reels"
         const val YOURS = "your turn"
@@ -703,11 +785,7 @@ class KiriDrive(val n: Int, seed: Long = System.nanoTime()) {
         private const val BEAT = KiriBook.BEAT
         private const val BAR = KiriBook.BAR
         private const val SIX = KiriBook.SIX
-        private val GANG = listOf("samurai", "tanuki", "lady")
 
-        // Episode, encore, episode, encore... then encores for good, until there are new episodes. -1: an encore.
-        private fun episodeOf(n: Int) = if (n % 2 == 1 && n / 2 < KiriBook.episodes.size) n / 2 else -1
-
-        fun titleOf(n: Int): String = episodeOf(n).let { if (it >= 0) "Episode ${it + 1}: ${KiriBook.episodes[it].title}" else "Encore: everything you know, remixed" }
+        fun titleOf(lesson: Int): String = KiriBook.lessons.getOrNull(lesson)?.let { "Lesson ${lesson + 1}: ${it.title}" } ?: "Practice: what you know"
     }
 }
