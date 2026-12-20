@@ -785,7 +785,7 @@ object KiriPlayer {
     private fun waited() = max((if (spokeAt > 0) spokeAt else SystemClock.elapsedRealtime()) - bellAt, 0L) / 1000.0
 
     // It is one of a quiz's or a test's questions (not one of before that was brought back).
-    private fun quizzes(h: KiriDrive, a: KiriDrive.Ask) = question(a) && (h.exam || coming == null && drive === h && h.quizAt > 0 && h.cues[a.line].at > h.quizAt)
+    private fun quizzes(h: KiriDrive, a: KiriDrive.Ask) = question(a) && (h.exam || coming == null && h.quizAt > 0 && a.line < h.cues.size && h.cues[a.line].at > h.quizAt)
 
     // There the first answer to each question counts.
     private fun found(h: KiriDrive, a: KiriDrive.Ask, counts: Boolean) {
