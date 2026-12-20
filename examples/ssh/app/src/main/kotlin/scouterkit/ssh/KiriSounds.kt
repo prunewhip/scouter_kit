@@ -4,6 +4,7 @@ import java.text.Normalizer
 import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 // How near what was heard is to what was asked, by sound: 1 the same, 0 nothing alike. Tuned on 420 clips of English
 // voices reading "oh mah chee" and the like: GOOD lets 95% of them pass in quiet, 92% in road noise, and 3% of English
@@ -11,7 +12,9 @@ import kotlin.math.min
 object KiriSounds {
     const val GREAT = 0.72f
     const val GOOD = 0.5f
-    const val SECOND = 0.4f // good enough on the second try
+    const val PART = 0.4f // and of a whole phrase every piece has to be there: else half of one passes every second time
+    const val BIT = 0.2f // and something of every bit of it
+    const val CLEAR = 0.6f // a piece below this could be clearer
 
     private const val KANA = "あ a い i う u え e お o か ka き ki く ku け ke こ ko が ka ぎ ki ぐ ku げ ke ご ko さ sa し Ci す su せ se そ so " +
         "ざ sa じ Ci ず su ぜ se ぞ so た ta ち Ci つ su て te と to だ ta ぢ Ci づ su で te ど to な na に ni ぬ nu ね ne の no " +
@@ -103,6 +106,58 @@ object KiriSounds {
     }
 
     fun grade(want: String, heard: String) = near(sound(want), sound(heard))
+
+    // How much of each piece of a phrase was there, from one way of laying what was heard along the whole of it. Tuned on
+    // the same clips: with GOOD, PART and BIT together 8% of half phrases pass (48% without), and 92% of whole ones.
+    fun shares(parts: List<String>, heard: String): List<Float> {
+        val pieces = parts.map { sound(it) }
+        val want = pieces.joinToString("")
+        val got = sound(heard)
+        if (got.isEmpty()) return pieces.map { 0f }
+        val edge = .1f
+        val cost = Array(want.length + 1) { FloatArray(got.length + 1) }
+        val step = Array(want.length + 1) { CharArray(got.length + 1) }
+        for (j in got.indices) {
+            cost[0][j + 1] = cost[0][j] + edge * weight(got[j])
+            step[0][j + 1] = '+'
+        }
+        for ((i, a) in want.withIndex()) {
+            cost[i + 1][0] = cost[i][0] + .8f * weight(a)
+            step[i + 1][0] = '-'
+            val extra = if (i == want.length - 1) edge else .5f
+            for ((j, b) in got.withIndex()) {
+                val same = cost[i][j] + swap(a, b)
+                val less = cost[i][j + 1] + .8f * weight(a)
+                val more = cost[i + 1][j] + extra * weight(b)
+                val best = min(same, min(less, more))
+                cost[i + 1][j + 1] = best
+                step[i + 1][j + 1] = if (less == best) '-' else if (more == best) '+' else '='
+            }
+        }
+        val own = pieces.flatMapIndexed { n, p -> List(p.length) { n } }
+        val lost = FloatArray(pieces.size)
+        var i = want.length
+        var j = got.length
+        while (i > 0 || j > 0) when (step[i][j]) {
+            '=' -> lost[own[i - 1]] += swap(want[--i], got[--j])
+            '-' -> lost[own[i - 1]] += .8f * weight(want[--i])
+            else -> j--
+        }
+        return pieces.mapIndexed { n, p -> if (p.isEmpty()) 1f else max(0f, 1f - lost[n] / p.sumOf { weight(it).toDouble() }.toFloat()) }
+    }
+
+    // What an answer is worth, out of a hundred: 60 for how close it was, 25 for the rhythm, 15 for how soon it came.
+    class Score(val close: Int, val beat: Int, val quick: Int) {
+        val sum = max(((close + beat + quick) / 10f).roundToInt() * 10, 10)
+    }
+
+    // near: 0 to 1. took, beat: how long it was, and how long it is on the beat (seconds; 0: an answer in English, there is
+    // nothing to keep time with). after: how long after the bell it began.
+    fun score(near: Float, took: Double, beat: Double, after: Double): Score {
+        val r = if (beat > 0) took / (beat + 0.25) else 1.0 // the detector leaves a bit of quiet around it
+        val time = if (r < 0.55) (r - 0.25) / 0.3 else if (r > 1.5) (3 - r) / 1.5 else 1.0
+        return Score((60 * ((near - 0.3f) / 0.7f).coerceIn(0f, 1f)).roundToInt(), (25 * time.coerceIn(0.0, 1.0)).roundToInt(), (15 * ((10 - after) / 7).coerceIn(0.0, 1.0)).roundToInt())
+    }
 
     // The meaning, in English: one of its words, or something that sounds much like one (road noise clips short words).
     fun meant(words: List<String>, heard: String) = heard.split('\n').any { line ->

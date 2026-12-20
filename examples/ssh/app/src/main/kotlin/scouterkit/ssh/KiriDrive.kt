@@ -13,14 +13,14 @@ import kotlin.math.min
 import kotlin.random.Random
 
 // Radio Kiri: polite Japanese by ear, for driving. One small phrase a lesson: Daifuku the cat explains a piece of it,
-// what it means and how it sounds, then asks a question or two, then the next piece; Ren says the Japanese, always in
-// the one voice. In between come short practice drives with nothing new, and now and then the big quiz over all of it.
+// what it means and how it sounds, Ren chants it on the beat, slowly and then faster, and you chant it back; then the next
+// piece, and the whole of it sung. At every bell the show waits until the player presses Next and says it. In between come short practice drives with nothing new, and now and then the big quiz over all of it.
 // Whatever is asked is asked in the same plain words ("In Japanese, say: please wait."), then the bell. Everything is on
 // one clock, 80 beats a minute in one key, so lines, songs and rewards run into each other without a cut; the player's
 // tempo slows or hurries all of it together.
 //
 // assets/kiri/kiri.json is the book: the sounds, the phrases and the lessons as steps. KiriDrive rolls a drive from it
-// (situations, questions, reels, capsule: never twice the same) as a list of timed sounds, which the mixer in
+// (situations and questions: never twice the same) as a list of timed sounds, which the mixer in
 // KiriPlayer.kt plays. KiriState remembers what was heard and on how many days.
 
 // lead: where the first beat of a sung line is. count: how many sounds a tapped-out piece has.
@@ -38,16 +38,23 @@ object KiriBook {
     const val FULL = "0.8"
     const val CAT = "1.0"
 
-    // A piece of a phrase. sounds: how to say it, in English sounds ("oh, mah, chee").
-    class Part(val ja: String, val romaji: String, val en: String, val says: String, val sounds: String) {
+    // A piece of a phrase. sounds: how to say it, in English sounds ("oh, mah, chee"). beats: how long each of them is.
+    class Part(val ja: String, val romaji: String, val en: String, val says: String, val sounds: String, val beats: List<Int>) {
         val read get() = sounds.replace(", ", "-")
     }
 
-    // means: the English words that count as each piece's meaning. ask: it in the middle of a question. over: the phrase this
+    // beats: sixteenths for each sound of it. means: the English words that count as each piece's meaning. ask: it in the middle of a question. over: the phrase this
     // one contains (that one rests once this is learned). note: the explanation to read.
-    class Phrase(val key: String, val ja: String, val romaji: String, val en: String, val sixteenths: Int, val sounds: Int, val parts: List<Part>,
+    // join: the pieces that are learned as one; what they make follows after the pieces in parts.
+    class Phrase(val key: String, val ja: String, val romaji: String, val en: String, val beats: List<Int>, val parts: List<Part>, val join: List<List<Int>>,
                  val sits: List<Pair<String, String>>, val ask: String, val remind: String, val note: String, val over: String?, val means: List<List<String>>) {
-        val read get() = parts.joinToString(" ") { it.read }
+        val cut = parts.size - join.size // so many pieces there are
+        val pieces = parts.take(cut)
+        fun chunk(i: Int) = join.indexOfFirst { i in it }.let { if (it < 0) i else cut + it } // what a piece belongs to
+        val chunks = pieces.indices.map { chunk(it) }.distinct() // what is learned and asked for as one
+        val read get() = pieces.joinToString(" ") { it.read }
+        val sixteenths get() = beats.sum()
+        val sounds get() = beats.size
     }
 
     class Capsule(val tier: String, val weight: Int, val name: String, val says: String)
@@ -71,10 +78,6 @@ object KiriBook {
         private set
     var phrases: Map<String, Phrase> = emptyMap()
         private set
-    var reels: List<String> = emptyList()
-        private set
-    var spin: Map<String, String> = emptyMap()
-        private set
     var capsules: List<Capsule> = emptyList()
         private set
     var say: Map<String, List<String>> = emptyMap() // Daifuku's lines picked by chance
@@ -89,6 +92,10 @@ object KiriBook {
         private set
     var points: Map<String, String> = emptyMap() // the sum said out loud, "160"
         private set
+    var scores: Map<String, String> = emptyMap() // one answer's, "80"
+        private set
+    var mine: Map<String, List<String>> = emptyMap() // each phrase: said from memory; not yet
+        private set
     var know: Map<String, String> = emptyMap() // what the big quiz found, "5/7"
         private set
     var ranks: List<Rank> = emptyList()
@@ -101,6 +108,7 @@ object KiriBook {
     @Volatile var ready = false
         private set
 
+    private fun JSONArray.ints() = List(length()) { getInt(it) }
     private fun JSONArray.strings() = List(length()) { getString(it) }
     private fun <T> JSONArray.rows(f: JSONArray.() -> T): List<T> = List(length()) { getJSONArray(it).f() }
     private fun <T> JSONObject.map(f: JSONObject.(String) -> T): Map<String, T> {
@@ -128,13 +136,12 @@ object KiriBook {
         phrases = b.getJSONObject("phrases").map { k ->
             val p = getJSONObject(k)
             val beats = p.getJSONArray("beats")
-            Phrase(k, p.getString("ja"), p.getString("ro"), p.getString("en"), (0 until beats.length()).sumOf { beats.getInt(it) }, beats.length(),
-                p.getJSONArray("parts").rows { Part(getString(0), getString(1), getString(2), getString(3), getString(4)) },
+            Phrase(k, p.getString("ja"), p.getString("ro"), p.getString("en"), List(beats.length()) { beats.getInt(it) },
+                p.getJSONArray("parts").rows { Part(getString(0), getString(1), getString(2), getString(3), getString(4), getJSONArray(5).ints()) },
+                p.optJSONArray("join")?.rows { ints() } ?: emptyList(),
                 p.getJSONArray("sits").rows { getString(0) to getString(1) }, p.getString("ask"), p.getString("remind"),
                 p.getString("note"), p.optString("over").ifEmpty { null }, p.getJSONArray("means").rows { strings() })
         }
-        reels = b.getJSONArray("reels").strings()
-        spin = b.getJSONObject("spin").map { getString(it) }
         capsules = b.getJSONArray("capsules").rows { Capsule(getString(0), getInt(1), getString(2), getString(3)) }
         say = b.getJSONObject("say").map { getJSONArray(it).strings() }
         streak = b.getJSONObject("streak").map { getString(it) }
@@ -142,6 +149,8 @@ object KiriBook {
         lessons = b.getJSONArray("lessons").let { a -> List(a.length()) { i -> a.getJSONObject(i).let { Lesson(it.getString("title"), it.getString("key"), it.getJSONArray("steps")) } } }
         questions = b.getJSONArray("questions").strings()
         points = b.getJSONObject("points").map { getString(it) }
+        scores = b.getJSONObject("scores").map { getString(it) }
+        mine = b.getJSONObject("mine").map { getJSONArray(it).strings() }
         know = b.getJSONObject("know").map { getString(it) }
         ranks = b.getJSONArray("ranks").rows { Rank(getInt(0), getString(1), getString(2)) }
         facts = b.getJSONArray("facts").rows { Fact(getString(0), getJSONArray(1).strings()) }
@@ -153,17 +162,13 @@ object KiriBook {
 // What the player has heard, on which days, and what Back and Next said about it. One small file.
 object KiriState {
     // tries, good, best: said out loud and graded (best: the stars, 1 to 3). quiz: what the last big quiz found, 1 known,
-    // 0 not yet, -1 not asked.
-    class Phrase(val days: Map<String, Int>, val back: Int, val next: Int, val tries: Int, val good: Int, val best: Int, val quiz: Int) {
+    // 0 not yet, -1 not asked. own: on how many days it was said right from memory, at the first try.
+    class Phrase(val days: Map<String, Int>, val back: Int, val next: Int, val tries: Int, val good: Int, val best: Int, val quiz: Int, val own: Int) {
         val times get() = days.values.sum()
     }
 
-    // What points are for: finishing, and speaking. The reels add a little luck.
-    const val LESSON = 100
-    const val PRACTICE = 50
-    const val STAR = 10
-    const val THREE = 50
-    const val TWO = 10
+    const val OWN = 3 // so many days from memory, and it is yours
+    const val PRIZE = 70 // a drive's average that earns a capsule
 
     private var j = JSONObject()
     private var file: File? = null
@@ -181,14 +186,13 @@ object KiriState {
         // The first version's episodes taught two phrases at once: the small lessons start at the first one. Prizes,
         // points and choices stay.
         if (j.optInt("v") < 2) for (k in listOf("phrases", "drives", "episodes", "told")) j.remove(k)
-        // Points were handed out for listening and luck, by the hundreds: they are counted again, by the rules of now.
-        if (j.optInt("v") < 3) {
+        // Points were handed out for listening, finishing and luck: they are counted again, for what was said right only.
+        if (j.optInt("v") < 4) {
             val p = obj(j, "phrases")
-            val done = j.optInt("lessons")
-            j.put("light", LESSON * done + PRACTICE * max(j.optInt("drives") - done, 0) +
-                p.keys().asSequence().map { p.getJSONObject(it) }.sumOf { 2 * STAR * it.optInt("good") + STAR * (it.optInt("tries") - it.optInt("good")) })
+            j.put("light", p.keys().asSequence().map { p.getJSONObject(it) }.sumOf { 60 * it.optInt("good") })
+            for (k in listOf("rules", "pieces")) j.remove(k)
         }
-        j.put("v", 3)
+        j.put("v", 4)
         file = f
     }
 
@@ -242,6 +246,9 @@ object KiriState {
     var told: Boolean // the rules were shown once
         @Synchronized get() = j.optBoolean("told")
         @Synchronized set(v) = keep("told", v)
+    var waits: Boolean // at every bell, until Next is pressed; else the show just goes on
+        @Synchronized get() = j.optBoolean("waits", true)
+        @Synchronized set(v) = keep("waits", v)
     var rules: Boolean // what the points are for was said once
         @Synchronized get() = j.optBoolean("rules")
         @Synchronized set(v) = keep("rules", v)
@@ -267,13 +274,15 @@ object KiriState {
     val today: Boolean // a drive was finished today
         @Synchronized get() = LocalDate.now().toString() in strings("days")
 
-    // A new phrase by itself: one a day, after a practice drive of the last one, and not while that one is still hard.
+    // A new phrase by itself: one a day, after a practice drive of the last one, and not while that one is still hard:
+    // it was said from memory once, or three practice drives went by.
     @Synchronized
     fun readyForNew(): Boolean {
         val n = lessons
         if (n >= KiriBook.lessons.size) return false
         if (n == 0) return true
-        val hard = (phrase(KiriBook.lessons[n - 1].key)?.back ?: 0) >= 3
+        val p = phrase(KiriBook.lessons[n - 1].key)
+        val hard = p != null && (p.back >= 3 || p.tries > 0 && p.own == 0 && j.optInt("since") < 3)
         return !hard && j.optInt("since") >= 1 && LocalDate.now().toString() != j.optString("taught")
     }
 
@@ -318,7 +327,7 @@ object KiriState {
     fun phrase(key: String): Phrase? {
         val p = obj(j, "phrases").optJSONObject(key) ?: return null
         val d = p.optJSONObject("days") ?: JSONObject()
-        return Phrase(d.keys().asSequence().associateWith { d.getInt(it) }, p.optInt("back"), p.optInt("next"), p.optInt("tries"), p.optInt("good"), p.optInt("best"), p.optInt("quiz", -1))
+        return Phrase(d.keys().asSequence().associateWith { d.getInt(it) }, p.optInt("back"), p.optInt("next"), p.optInt("tries"), p.optInt("good"), p.optInt("best"), p.optInt("quiz", -1), p.optJSONArray("own")?.length() ?: 0)
     }
 
     @Synchronized
@@ -350,15 +359,31 @@ object KiriState {
         version++
     }
 
+    // Said right from memory, at the first try: on how many days now. A second time on one day does not count.
+    @Synchronized
+    fun own(key: String): Int {
+        val p = phraseJson(key)
+        val a = p.optJSONArray("own") ?: JSONArray().also { p.put("own", it) }
+        val today = LocalDate.now().toString()
+        if ((0 until a.length()).none { a.getString(it) == today }) a.put(today)
+        version++
+        return a.length()
+    }
+
+    // A piece of a phrase, said by itself or as a part of it.
+    @Synchronized
+    fun piece(show: String, right: Boolean) {
+        val x = obj(obj(j, "pieces"), show)
+        x.put("tries", x.optInt("tries") + 1)
+        if (right) x.put("good", x.optInt("good") + 1)
+    }
+
     // Said and graded: show is the phrase ("wait") or the piece ("wait/1"), stars 0 (nothing heard) to 3.
     @Synchronized
     fun spoke(show: String, stars: Int) {
         val p = phraseJson(show.substringBefore('/'))
-        val x = obj(obj(j, "pieces"), show)
-        for (o in listOf(p, x)) {
-            o.put("tries", o.optInt("tries") + 1)
-            if (stars >= 2) o.put("good", o.optInt("good") + 1)
-        }
+        p.put("tries", p.optInt("tries") + 1)
+        if (stars >= 2) p.put("good", p.optInt("good") + 1)
         p.put("best", max(p.optInt("best"), stars))
         version++
         save()
@@ -366,7 +391,7 @@ object KiriState {
 
     // The piece of a phrase that goes wrong most when it is said; null: none does.
     @Synchronized
-    fun weak(key: String, pieces: Int): Int? = (0 until pieces).mapNotNull { i ->
+    fun weak(key: String, pieces: List<Int>): Int? = pieces.mapNotNull { i ->
         val x = obj(j, "pieces").optJSONObject("$key/$i") ?: return@mapNotNull null
         i to (x.optInt("good") + 1f) / (x.optInt("tries") + 2f)
     }.filter { it.second < 0.5f }.minByOrNull { it.second }?.first
@@ -415,8 +440,8 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
     class Cue(val at: Double, val who: String, val text: String, val key: String?, val show: String?, val mode: Int)
 
     // What the player is to say: show, a phrase or a piece; mode, what kind of question it answers; line, the line the
-    // drive goes on with afterwards (the answer); first, for "which one": it is the first.
-    class Ask(val show: String, val mode: Int, val line: Int, val first: Boolean) {
+    // drive goes on with afterwards (the answer); start, the line the question begins with; hint, Ren has only just said it.
+    class Ask(val show: String, val mode: Int, val line: Int, val start: Int, val hint: Boolean) {
         val key get() = show.substringBefore('/')
         val piece get() = show.substringAfter('/', "").toIntOrNull()
     }
@@ -442,14 +467,11 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
     @Volatile var counted = false // KiriState has it
     @Volatile var over = false // an aside: played to its end
     @Volatile var reviewed = false // the cat has said how the speaking went
-    @Volatile var asked = 0 // said out loud and graded in this drive
-    @Volatile var good = 0
+    @Volatile var asked = 0 // answers in this drive
+    @Volatile var earned = 0 // the points for them
+    val average get() = if (asked == 0) 0 else earned / asked
     val moved = HashSet<String>() // phrases whose next day the grades have changed already
-    val paid = HashSet<Int>() // lines that gave points already: hearing one again gives none
-    @Volatile var spoken = 0 // points for speaking in this drive
-    @Volatile var luck = 0 // and from the reels
-    @Volatile var finish = 0 // and for getting to the end
-    val earned get() = spoken + luck + finish
+    val mine = LinkedHashMap<String, Boolean>() // each phrase asked for: was it said from memory?
     @Volatile var deaf = false // the microphone gave nothing
     val results = LinkedHashMap<String, Boolean>() // the big quiz: each phrase answered, and whether it was right
     var fact: String? = null // the true story told in it
@@ -554,7 +576,7 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
 
     private fun scene(name: String, at: Double = Double.NaN, fade: Double = BEAT) {
         if (at.isNaN() && name != "along" && name != "sneak") {
-            if (parts.isNotEmpty() && (name == "walk" || name == "spin")) { // a longer breath: something new begins
+            if (parts.isNotEmpty() && name == "walk") { // a longer breath: something new begins
                 t += BEAT
                 snap(BEAT)
             }
@@ -570,27 +592,24 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
     // ---- lines
 
     // Every line has quiet after it: half a second after the cat's, longer after Ren's, so the Japanese can sink in.
-    private fun speak(who: String, text: String, speed: String = if (who == "ren") KiriBook.FULL else KiriBook.CAT, hit: Boolean = false,
+    private fun speak(who: String, text: String, speed: String = if (who == "ren") KiriBook.FULL else KiriBook.CAT,
                       key: String? = null, show: String? = key, mode: Int = LISTEN) {
         val s = line(who, text, speed)
-        snap(if (hit) 2 * SIX else SIX)
+        snap(SIX)
         cue(who, text, key, show = show, mode = mode)
-        if (hit) {
-            yes()
-            t += SIX
-        }
         t += put(s, 1f) + if (who == "ren") 0.9 else 0.5
     }
 
     private fun cat(text: String, show: String? = null, mode: Int = LISTEN) = speak("cat", text, show = show, mode = mode)
     private fun one(what: String, show: String? = null, mode: Int = LISTEN) = cat(pick(book.say.getValue(what)), show, mode)
-    private fun say(key: String, speed: String = KiriBook.FULL, hit: Boolean = false) = speak("ren", phrase(key).ja, speed, hit, key)
-    private fun part(key: String, i: Int, speed: String = KiriBook.FULL, hit: Boolean = false, mode: Int = LISTEN) =
-        speak("ren", piece(key, i).ja + "。", speed, hit, show = "$key/$i", mode = mode)
+    private fun say(key: String, speed: String = KiriBook.FULL, mode: Int = LISTEN) = speak("ren", phrase(key).ja, speed, key, mode = mode)
+    private fun part(key: String, i: Int, speed: String = KiriBook.FULL, mode: Int = LISTEN) =
+        speak("ren", piece(key, i).ja + "。", speed, show = "$key/$i", mode = mode)
 
-    // The bell, and a gap that is yours.
+    // The bell, and a gap that is yours. Just before it Vox takes over, and waits for Next (OPEN; KiriPlayer.tick).
     private fun yourTurn(show: String?, beats: Int = 6, mode: Int = TURN, text: String = YOURS) {
         snap(2 * SIX)
+        if (text == YOURS) cue("snd", OPEN, at = t - 0.15, show = show, mode = mode)
         cue("snd", text, show = show, mode = mode)
         fx("cue", gain = 0.8f)
         t += beats * BEAT
@@ -602,24 +621,76 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
     // Beats to think and say the whole phrase in: more for a longer one.
     private fun room(key: String) = ceil((2.2 + 0.35 * phrase(key).sounds) / BEAT).toInt()
 
-    // ---- explaining: what a piece means, how it sounds, tapped out on the beat, you, and once more
+    // ---- on the beat: Ren chants it, then you do
 
+    // How long each syllable is, in sixteenths: there is one tick for each that is said, and a long one is held.
+    private fun rhythm(key: String, i: Int?): List<Int> {
+        val p = phrase(key)
+        if (i != null) return p.parts[i].beats
+        var at = 0 // the phrase has a length for each Japanese sound: a long syllable is two of them
+        return p.pieces.flatMap { it.beats }.map { n -> p.beats.subList(at, at + n).sum().also { at += n } }
+    }
+
+    private fun ticks(of: List<Int>, slow: Boolean, gain: Float) {
+        var at = t
+        for (n in of) {
+            fx("tick", at, gain)
+            at += n * SIX * if (slow) 2 else 1
+        }
+    }
+
+    // A piece, or the whole phrase, on the bar, with a tick for every sound.
+    private fun beat(key: String, i: Int? = null, slow: Boolean = false, times: Int = 2, mode: Int = if (i == null) ALONG else TAP) {
+        bar()
+        scene("along")
+        val text = if (i == null) phrase(key).ja.trimEnd('。') else piece(key, i).ja
+        val s = book.sung["$ren|${if (i == null) (if (slow) "slow|" else "") else if (slow) "tap|" else "quick|"}$text"]
+        if (s == null) missing++
+        repeat(times) {
+            cue("ren", if (i == null) phrase(key).ja else text, if (i == null) key else null, show = if (i == null) key else "$key/$i", mode = mode)
+            if (s != null) put(s, 1f, t - s.lead)
+            ticks(rhythm(key, i), slow, 0.4f)
+            t += if (i == null && slow) 2 * BAR else BAR
+        }
+    }
+
+    // What a piece means and how it sounds; then chanted slowly, and a little faster, and each time it is your turn.
     private fun explain(key: String, i: Int) {
-        val p = piece(key, i)
         val show = "$key/$i"
         part(key, i, KiriBook.SLOW)
-        cat(p.says, show)
-        cat("It sounds like: ${p.sounds}.", show)
-        snap(2 * SIX)
-        cue("ren", p.ja, show = show, mode = TAP)
-        val s = book.sung["$ren|tap|${p.ja}"]
-        if (s == null) missing++ else put(s, 1f, t - s.lead)
-        val count = s?.count ?: 4
-        for (k in 0 until count) fx("tick", t + k * 2 * SIX, 0.4f)
-        t += (count + 1) * 2 * SIX
-        one("you", show)
-        yourTurn(show, 4)
-        part(key, i, KiriBook.EVEN, hit = true)
+        cat(piece(key, i).says, show)
+        cat("It sounds like: ${piece(key, i).sounds}.", show)
+        for (slow in listOf(true, false)) {
+            one(if (slow) "slow" else "fast", show)
+            beat(key, i, slow)
+            yourTurn(show, 4, if (slow) SLOWLY else TURN)
+        }
+    }
+
+    // A bit of a long one: what it is, how it sounds, chanted slowly; then it is your turn.
+    private fun bit(key: String, i: Int) {
+        val show = "$key/$i"
+        part(key, i, KiriBook.SLOW)
+        cat(piece(key, i).says, show)
+        cat("It sounds like: ${piece(key, i).sounds}.", show)
+        one("slow", show)
+        beat(key, i, true)
+        yourTurn(show, 4, SLOWLY)
+    }
+
+    // Its bits put together: slowly, then faster; then it is your turn.
+    private fun join(key: String, i: Int) {
+        val show = "$key/$i"
+        cat(piece(key, i).says, show)
+        one("join", show)
+        beat(key, i, true, 1)
+        beat(key, i, false, 1)
+        yourTurn(show, 5)
+    }
+
+    private fun solo(key: String) {
+        beat(key, times = 1)
+        yourTurn(key, room(key))
     }
 
     // ---- the questions: what to do in plain words, the bell, then the answer
@@ -630,8 +701,6 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
         one("what", show, MEAN)
         part(key, i, KiriBook.EVEN, mode = MEAN)
         yourTurn(show, 5, MEAN)
-        yes()
-        t += SIX
         cat(piece(key, i).en.replaceFirstChar { it.uppercaseChar() } + ".", show)
     }
 
@@ -639,51 +708,35 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
     private fun how(key: String, i: Int) {
         cat("In Japanese, say: ${piece(key, i).en}.", "$key/$i", HOW)
         yourTurn("$key/$i", 5, HOW)
-        part(key, i, KiriBook.EVEN, hit = true)
-    }
-
-    // Which of the two means this?
-    private fun which(key: String, i: Int, j: Int) {
-        val show = "$key/$i"
-        val first = rng.nextBoolean()
-        cat("Which one means: ${piece(key, i).en}? One, or two?", show, WHICH)
-        val (a, b) = if (first) i to j else j to i
-        one("one", show, WHICH)
-        speak("ren", piece(key, a).ja + "。", KiriBook.EVEN, show = show, mode = WHICH)
-        one("two", show, WHICH)
-        speak("ren", piece(key, b).ja + "。", KiriBook.EVEN, show = show, mode = WHICH)
-        yourTurn(show, 4, WHICH)
-        yes()
-        t += SIX
-        one(if (first) "first" else "second", show)
+        beat(key, i, times = 1)
+        scene("walk")
     }
 
     // One piece: the one that went wrong when it was said, once; else any.
     private fun ask(key: String) {
-        val weak = KiriState.weak(key, phrase(key).parts.size)?.takeIf { hard.add("$key/$it") }
-        val i = weak ?: rng.nextInt(phrase(key).parts.size)
+        val weak = KiriState.weak(key, phrase(key).chunks)?.takeIf { hard.add("$key/$it") }
+        val i = weak ?: pick(phrase(key).chunks)
         if (weak == null && rng.nextBoolean()) mean(key, i) else how(key, i)
     }
 
     // Something happens, the cat says what to say, you say it, then Ren does. Never the same one twice in a drive.
-    // help: how it starts, too.
-    private fun sit(key: String, help: Boolean = false) {
+    private fun sit(key: String) {
         val left = sits.getOrPut(key) { ArrayDeque() }
         if (left.isEmpty()) left.addAll(phrase(key).sits.shuffled(rng))
         val (what, joke) = left.removeFirst()
         cat(what, key, QUIZ)
         prompt(key, QUIZ)
-        if (help) {
-            one("starts", key, QUIZ)
-            speak("ren", piece(key, 0).ja + "。", KiriBook.SLOW, show = key, mode = QUIZ)
-        }
         yourTurn(key, room(key), QUIZ)
-        say(key, hit = true)
+        say(key)
         cat(joke)
     }
 
-    private fun remind(key: String) {
-        say(key, KiriBook.EVEN)
+    // Asked before it is heard: what is still there? Then Ren says it, and the cat says what it was.
+    private fun recall(key: String) {
+        prompt(key, HOW)
+        yourTurn(key, room(key), HOW)
+        beat(key, times = 1)
+        scene("walk")
         cat(phrase(key).remind, key)
     }
 
@@ -698,7 +751,7 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
         for (x in f.lines) cat(x, mode = FACT)
     }
 
-    // ---- the big quiz: everything learned so far, in two plain parts. Vox listens by itself at each OPEN.
+    // ---- the big quiz: everything learned so far, in two plain parts. The first answer is the one that counts.
 
     private fun exam() {
         val keys = book.lessons.take(max(KiriState.lessons, 1)).map { it.key }
@@ -710,8 +763,6 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
             n++
             if (n == many) one("last_question", mode = FOUND) else cat(book.questions[min(n, book.questions.size) - 1], mode = FOUND)
             if (mode == MEAN) speak("ren", phrase(key).ja, KiriBook.EVEN, show = key, mode = mode) else prompt(key, mode)
-            cue("snd", OPEN, show = key, mode = mode)
-            t += 0.3
             yourTurn(key, if (mode == MEAN) 6 else room(key), mode)
             if (mode == MEAN) cat(phrase(key).en, key) else say(key)
         }
@@ -724,10 +775,7 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
         scene("walk")
         one("part_two")
         for (k in aloud) question(k, HOW)
-        signOff = t // what it found is said here
-        one("prize")
-        capsule()
-        one("enough")
+        end() // what it found is said there
     }
 
     // ---- what comes back, and when
@@ -751,83 +799,36 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
         scene("sneak")
         one("hello")
         scene("walk")
-        remind(a)
+        one("cold")
+        recall(a)
         one("quiz")
-        ask(a)
         ask(a)
         sit(a)
         if (b != a) {
             scene("walk")
             one("also")
-            remind(b)
-            ask(b)
+            recall(b)
+            sit(b)
         }
-        sit(b)
-        one("nice")
-        spin()
         story()
-        if (b != a) {
-            one("quick")
-            quick(a, b)
-        } else {
-            one("singing")
-            song(a)
-        }
-        one("prize")
-        capsule()
+        one("singing")
+        song(b)
+        one("solo")
+        solo(b)
         end()
     }
 
     // ---- set pieces
 
-    // Three times with Ren, slow to natural, a chime after each whatever you did.
+    // Three times with Ren, on the beat: slowly, slowly, and as it goes.
     private fun along(key: String, fire: List<Double>?) {
-        scene("along")
-        for ((i, speed) in listOf(KiriBook.SLOW, KiriBook.EVEN, KiriBook.FULL).withIndex()) {
-            snap(2 * SIX)
-            cue("ren", phrase(key).ja, key, mode = ALONG)
-            fx("cue", gain = 0.7f)
-            t += BEAT // to breathe in, then together
-            t += put(line("ren", phrase(key).ja, speed), 1f) + 0.2
-            snap(SIX)
-            yes()
+        for ((i, slow) in listOf(true, true, false).withIndex()) {
+            beat(key, null, slow, 1)
             if (fire != null) {
                 fx("sizzle", gain = 0.7f)
                 fires += Fire(t, fire[i].toFloat())
             }
-            t += BEAT
         }
-        fx("coins", gain = 0.7f)
-        one("nice")
-        scene("walk")
-    }
-
-    // Reels to follow by ear: each stops on the beat.
-    private fun spin() {
-        val luck = rng.nextDouble()
-        val kind = if (luck < 0.3) "three" else if (luck < 0.8) "two" else "none"
-        val s = book.reels.shuffled(rng)
-        val got = when (kind) {
-            "three" -> listOf(s[0], s[0], s[0])
-            "two" -> listOf(s[0], s[0], s[1])
-            else -> s.take(3)
-        }
-        snap(BEAT)
-        scene("spin")
-        cue("snd", REELS)
-        for ((i, sym) in got.withIndex()) {
-            val ticks = if (i == 0) 8 else 4
-            for (k in 0 until ticks) fx("tick", t + k * SIX, 0.8f)
-            t += ticks * SIX
-            cue("cat", sym)
-            fx(if (got.take(i + 1).all { it == got[0] }) listOf("yes_04", "yes_06", "yes_10")[i] else "yes_02", gain = 0.6f)
-            put(line("cat", sym), 1f, t + SIX / 2)
-            t += 2 * BEAT
-        }
-        cue("snd", if (kind == "three") JACKPOT else if (kind == "two") PAIR else "the spin")
-        fx(mapOf("three" to "jackpot", "two" to "cascade").getOrDefault(kind, "soclose"), gain = 0.85f)
-        t += mapOf("three" to 7, "two" to 3).getOrDefault(kind, 2) * BEAT
-        cat(book.spin.getValue(kind))
         scene("walk")
     }
 
@@ -859,36 +860,11 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
             }
             t += BAR
         }
-        fx("cascade", gain = 0.7f)
-        yes()
         scene("walk", fade = 0.3)
         t += 1.5 * BEAT
     }
 
     // Three prompts, two phrases, a gap for you each time; on the music's bars.
-    private fun quick(a: String, b: String) {
-        bar()
-        scene("rush", fade = 0.02)
-        cue("snd", "quick round")
-        t += BAR
-        for (key in listOf(a, b, if (rng.nextBoolean()) a else b)) {
-            val s = line("cat", phrase(key).en)
-            cue("cat", phrase(key).en, show = key, mode = HOW)
-            put(s, 1f)
-            cue("snd", YOURS, at = t + ceil((s?.seconds ?: 1.0) / BEAT - 0.1) * BEAT, show = key, mode = HOW)
-            fx("cue", t + ceil((s?.seconds ?: 1.0) / BEAT - 0.1) * BEAT, 0.8f)
-            t += 2 * BAR
-            cue("ren", phrase(key).ja, key, t - 0.15)
-            sing(key, t)
-            yes(gain = 0.5f)
-            t += BAR
-        }
-        cue("snd", ROUND)
-        fx("cascade", gain = 0.8f)
-        scene("walk", t + BEAT, 2 * BEAT)
-        t += 3 * BEAT
-    }
-
     private fun lantern(text: String) {
         snap(2 * SIX)
         cue("snd", LANTERN)
@@ -897,13 +873,11 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
         cat(text)
     }
 
+    // The next one not found yet, the plain ones first: a good average earns it, not luck.
     private fun capsule() {
         val have = KiriState.prizes
-        val left = book.capsules.filter { it.name !in have }.ifEmpty { book.capsules }
-        var w = rng.nextInt(left.sumOf { it.weight })
-        val got = left.first { c -> (w < c.weight).also { w -= c.weight } }
-        scene("sneak")
-        snap(BEAT)
+        val got = book.capsules.firstOrNull { it.name !in have } ?: return
+        one("prize", mode = SUM)
         cue("snd", CAPSULE)
         fx("capsule", gain = 0.8f)
         t += 2 * BEAT
@@ -931,27 +905,24 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
                 "fire" -> fires += Fire(t, s.getDouble("level").toFloat())
                 "cat" -> cat(s.getString("text"))
                 "one" -> one(s.getString("what"))
-                "say" -> say(key, speed, s.optBoolean("hit"))
+                "say" -> say(key, speed)
                 "part" -> part(key, i, speed)
                 "piece" -> explain(key, i)
+                "bit" -> bit(key, i)
+                "join" -> join(key, i)
                 "mean" -> mean(key, i)
                 "how" -> how(key, i)
-                "which" -> which(key, i, s.getInt("j"))
-                "sit" -> sit(key, s.optBoolean("help"))
+                "sit" -> sit(key)
+                "solo" -> solo(key)
+                "ears" -> one(if (KiriPlayer.willHear && KiriState.waits) "ears_on" else "ears_off")
                 "fact" -> story(s.getInt("n"))
                 "bell" -> yourTurn(null, 2, text = BELL)
                 "along" -> along(key, s.optJSONArray("fire")?.let { f -> List(f.length()) { f.getDouble(it) } })
-                "spin" -> spin()
                 "song" -> song(key)
                 "lantern" -> lantern(s.getString("text"))
-                "capsule" -> capsule()
                 "warm" -> {
                     one("warm")
-                    val k = due(1)[0]
-                    remind(k)
-                    prompt(k, HOW)
-                    yourTurn(k, room(k), HOW)
-                    say(k, hit = true)
+                    recall(due(1)[0])
                 }
                 "end" -> end()
                 else -> Log.w(ScouterService.TAG, "kiri: unknown step $op")
@@ -1000,51 +971,127 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
             val show = g?.let { cues[it].show }
             if (g != null && show != null) {
                 val line = if (cues[g].text == YOURS) min(g + 1, end) else g
-                return Ask(show, cues[g].mode, line, cues[line].text in book.say["first"].orEmpty())
+                var start = min(i, g) // the question's first line; a turn after Ren's chant: the chant
+                while (start > 0 && cues[start - 1].show == show && (cues[start - 1].mode == cues[g].mode || cues[start].who == "snd")) start--
+                val key = show.substringBefore('/')
+                return Ask(show, cues[g].mode, line, start, (max(g - 5, 0) until g).any { cues[it].who == "ren" && cues[it].key == key })
             }
         }
         val show = (i downTo max(i - 12, 0)).firstNotNullOfOrNull { cues[it].show } ?: return null
-        return Ask(show, TURN, if (c.who == "ren") min(i + 1, end) else i, false)
+        return Ask(show, TURN, if (c.who == "ren") min(i + 1, end) else i, i, true)
     }
+
+    // How long what is asked lasts on the beat, in seconds; 0: it is asked for in English.
+    fun length(ask: Ask, aim: Int?): Double =
+        if (ask.mode == MEAN && aim == null) 0.0 else rhythm(ask.key, aim ?: ask.piece).sum() * SIX * if (ask.mode == SLOWLY) 2 else 1
 
     companion object {
         const val PRACTICE = -1
         const val QUIZZES = -2 // the big quiz
 
         // Quiet, for the player to speak in; the bell once the microphone hears (live).
-        fun listening(host: KiriDrive, ask: Ask, live: Boolean) = KiriDrive(host.n, host.lesson, host.last, host = host) {
-            cue("snd", if (live) EAR else SOON, show = ask.show, mode = SPEAK)
-            fx(if (live) "cue" else "tick", 0.02, 0.8f)
-            t = 40.0
+        // The bell, and it waits for Next: the music goes on, and the ticks give the rhythm of what is to be said. nth: 0 the
+        // bell, 1 and 2 a gentle word first, after that only the music for a while. from: where in the music the drive was.
+        fun hold(host: KiriDrive, ask: Ask, aim: Int?, nth: Int, from: Double) = KiriDrive(host.n, host.lesson, host.last, host = host) {
+            t = from
+            scene("along", 0.0, 0.01)
+            if (nth > 0) one(if (nth == 1) "nudge" else "ready", ask.show, HOLD)
+            snap(BEAT)
+            cue("snd", YOURS, show = ask.show, mode = HOLD)
+            if (nth < 2) fx("cue", gain = 0.8f)
+            if (nth < 2 && ask.mode != MEAN) {
+                val r = rhythm(ask.key, aim ?: ask.piece)
+                t += BEAT
+                bar()
+                while (t < from + 14) {
+                    ticks(r, ask.mode == SLOWLY, 0.35f)
+                    t += if (r.sum() > 8 && ask.mode == SLOWLY) 2 * BAR else BAR
+                }
+            } else t += if (nth < 2) 12.0 else 180.0
         }
 
-        // The cat's answer. stars: 3 and 2 good, 1 close, 0 nothing heard; below: pool says why. combo: good ones in a
-        // row before it. again: the phrase once more, slowly (its hard piece first), as the player has another try.
-        // secret: the big quiz, where it is only asked once more.
-        fun answer(host: KiriDrive, ask: Ask, stars: Int, pool: String, combo: Int, again: Boolean, hard: Int?, secret: Boolean = false) =
+        // While the player speaks: the bell when the ear is open, and softly the beat goes on. It costs next to nothing (6 dB
+        // under the voice 94 to 97% of a beginner's tries still pass, in quiet all), and alone it is never taken for speech.
+        fun listening(host: KiriDrive, ask: Ask, live: Boolean, from: Double) = KiriDrive(host.n, host.lesson, host.last, host = host) {
+            t = from
+            scene("listen", 0.0, 0.01)
+            cue("snd", if (live) EAR else SOON, show = ask.show, mode = SPEAK)
+            if (live) fx("cue", gain = 0.8f)
+            t = ceil((from + 0.1) / BEAT) * BEAT
+            while (t < from + 24) {
+                fx("tick", gain = 0.3f)
+                t += 2 * SIX
+            }
+        }
+
+        // Right, or not graded. score: out of a hundred. polish: the piece that could be clearer. more: what else there is to say.
+        fun answer(host: KiriDrive, ask: Ask, stars: Int, pool: String, combo: Int, score: KiriSounds.Score?, whole: Boolean, polish: Int?, more: List<String>) =
             KiriDrive(host.n, host.lesson, host.last, host = host) {
                 scene("sneak", 0.0, 0.4)
                 cue("snd", GRADED, show = ask.show, mode = GRADE)
                 if (stars >= 2) {
                     run = combo
                     yes(0.02)
-                    if (stars == 3) fx("coins", 2 * SIX, 0.6f)
-                    t = BEAT
+                    // a piece: coins, or a win; the whole phrase pays more, and a really good one is the jackpot
+                    val well = (score?.sum ?: 0) + if (whole) 0 else -10
+                    if (score != null) fx(if (well >= 90) "jackpot" else if (well >= 80) "cascade" else if (well >= 70) "win" else "coins", 2 * SIX, 0.75f)
+                    t = BEAT * if (well >= 90) 5 else if (well >= 80) 3 else 2
                 }
                 one(pool, ask.show, GRADE)
-                if (again && !secret) {
-                    val i = ask.piece ?: hard
-                    if (i != null) part(ask.key, i, KiriBook.SLOW)
-                    if (ask.piece == null) say(ask.key, KiriBook.SLOW)
-                    t += 0.35 // the car's Bluetooth is late: the last of it is out before Vox listens
+                if (score != null && whole) cat(book.scores[score.sum.toString()].orEmpty(), ask.show, GRADE)
+                if (polish != null) {
+                    one("polish", ask.show, GRADE)
+                    part(ask.key, polish, KiriBook.SLOW, GRADE)
+                }
+                for (x in more) one(x, ask.show, GRADE)
+            }
+
+        // Not right yet, or only a part of it: kindly, what was there and how the rest goes, on the beat; then the bell again.
+        // kind: part (aim is the piece to say alone; had, those that were right), again (aim once more), whole (the piece is
+        // right now: all of it), far (all of it once more), own (right: now without Ren), same (the meaning).
+        // partly: some of it was right. The machine sounds the way it went: it pays, or climbs and stops a step short, or a soft boop.
+        fun fix(host: KiriDrive, ask: Ask, kind: String, aim: Int?, had: List<Int>, words: String, stuck: Boolean, partly: Boolean) = KiriDrive(host.n, host.lesson, host.last, host = host) {
+            scene("sneak", 0.0, 0.4)
+            val show = if (aim != null) "${ask.key}/$aim" else ask.show
+            cue("snd", GRADED, show = show, mode = FIX)
+            if (kind == "whole" || kind == "own") {
+                yes(0.02)
+                fx("coins", 2 * SIX, 0.6f)
+            } else fx(if (partly) "almost" else "miss", 0.02, 0.8f)
+            t = BEAT * if (partly) 1.5 else 1.0
+            if (stuck) one("stuck", show, FIX)
+            for ((n, i) in had.withIndex()) {
+                if (n == 0) one("part_ok", "${ask.key}/$i", FIX)
+                part(ask.key, i, KiriBook.EVEN, FIX)
+            }
+            one(words, show, FIX)
+            val i = aim ?: ask.piece
+            when (kind) {
+                "own" -> prompt(ask.key, FIX)
+                "same" -> {
+                    if (i != null) {
+                        part(ask.key, i, KiriBook.SLOW, FIX)
+                        cat(piece(ask.key, i).says, show, FIX)
+                    } else {
+                        say(ask.key, KiriBook.SLOW, FIX)
+                        cat(phrase(ask.key).en, show, FIX)
+                    }
+                    one("same", show, FIX)
+                    one("what", show, FIX)
+                    if (i != null) part(ask.key, i, KiriBook.EVEN, FIX) else say(ask.key, KiriBook.EVEN, FIX)
+                }
+                else -> {
+                    if (i != null) cat("It sounds like: ${piece(ask.key, i).sounds}.", show, FIX)
+                    beat(ask.key, i, kind != "whole", 1, FIX)
+                    if (kind == "part") one("part_you", show, FIX)
                 }
             }
+        }
 
         // Before the last line: how the speaking went, or what the big quiz found; then the points, counted up. rank: the
         // job they just brought. rules: what points are for, said the first time.
         fun review(host: KiriDrive, rank: KiriBook.Rank?, rules: Boolean) = KiriDrive(host.n, host.lesson, host.last, host = host) {
             scene("sneak", 0.0, 0.1)
-            val g = host.good
             if (host.lesson == QUIZZES) {
                 val (yes, no) = host.results.keys.partition { host.results[it] == true }
                 if (host.results.isEmpty()) one("exam_deaf") else {
@@ -1061,14 +1108,15 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
                         one("exam_back")
                     }
                 }
-            } else if (host.asked > 0) one(if (g >= host.asked) "spoke_all" else if (2 * g >= host.asked) "spoke_most" else "spoke_some")
+            } else for ((k, yes) in host.mine.entries.sortedByDescending { it.value }.take(2)) cat(book.mine.getValue(k)[if (yes) 0 else 1], k)
             snap(BEAT)
             cue("snd", TALLY, mode = SUM)
             fx("coins", gain = 0.8f)
             t += BEAT
             val sum = book.points[host.earned.toString()]
-            if (sum != null) cat(sum, mode = SUM) else one("more_points", mode = SUM)
+            if (sum != null) cat(sum, mode = SUM) else if (host.earned > 0) one("more_points", mode = SUM)
             if (rules) one("points", mode = SUM)
+            if (host.asked >= 3 && host.average >= KiriState.PRIZE) capsule() else if (book.capsules.any { it.name !in KiriState.prizes }) one("prize_no", mode = SUM)
             if (rank != null) {
                 cue("snd", RANK, mode = SUM)
                 fx("lantern", gain = 0.8f)
@@ -1083,22 +1131,20 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
         const val QUIZ = 3 // something happens: what do you say?
         const val MEAN = 4 // what does this mean?
         const val HOW = 5 // how do you say this?
-        const val WHICH = 6 // which of the two is it?
+        const val SLOWLY = 6 // say it slowly, a tick for each sound
         const val TAP = 7 // tapped out, sound by sound
         const val SPEAK = 8 // Vox listens to what is said
         const val GRADE = 9 // and the cat says how it was
         const val FACT = 10 // a true story about Japan
         const val SUM = 11 // the points, counted up
+        const val HOLD = 13 // the bell rang: it waits for Next
+        const val FIX = 14 // not right yet: how it goes
         const val FOUND = 12 // the big quiz: which question it is, and what it found
 
         const val STATION = "the station"
         const val BELL = "the bell"
-        const val REELS = "the reels"
         const val YOURS = "your turn"
-        const val OPEN = "a question is asked" // the big quiz: Vox listens now
-        const val JACKPOT = "jackpot"
-        const val PAIR = "two of a kind"
-        const val ROUND = "round over"
+        const val OPEN = "a question is asked" // here Vox takes over and waits
         const val TALLY = "the points"
         const val RANK = "promoted"
         const val VERDICT = "the verdict"

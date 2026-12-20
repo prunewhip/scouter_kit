@@ -51,7 +51,6 @@ if [ -n "${KIRI_EAR:-}" ]; then
   put silero_vad.onnx kiri
 fi
 until_log() { for _ in $(seq "$2"); do adb logcat -d -s scouter | grep -q "$1" && return 0; sleep 1; done; echo "not in the log after $2 s: $1"; return 1; }
-graded() { adb logcat -d -s scouter | grep -cE "kiri: (said|nothing said)"; }
 tap() { adb shell input tap $((W * $1 / 100)) $((H * $2 / 100)); }
 open_ --ei tab 5
 shot 16-kiri-a-rules 4
@@ -66,20 +65,24 @@ sleep 3
 adb shell input keyevent KEYCODE_MEDIA_NEXT
 adb shell input keyevent KEYCODE_MEDIA_NEXT
 shot 16-kiri-e-scene 14
-judged() { for _ in $(seq 200); do [ "$(graded)" -gt "$1" ] && return 0; sleep 1; done; echo "not graded in time"; return 1; }
 if [ -n "${KIRI_EAR:-}" ] && until_log "kiri: the ear is ready" 90; then
-  for how in wrong right; do # the model is slow under the ARM translation: over a minute for a phrase
-    n=$(graded)
-    adb shell am start -W -n "$KIRI" --es say "$how" > /dev/null # "wrong" presses Next itself, at a phrase with a second try
-    [ "$how" = right ] && adb shell input keyevent KEYCODE_MEDIA_NEXT
-    shot "16-kiri-e-say-$n-$how-a" 1
-    judged "$n"
-    shot "16-kiri-e-say-$n-$how-b" 0
-    [ "$how" = wrong ] && judged $((n + 1)) && shot "16-kiri-e-say-$n-$how-c" 0 # the second try
-    sleep 12
-  done
+  # Nobody answers: at the bell it waits, reminds twice, and stays.
+  until_log "kiri: waits for wait/0 (0)" 120
+  shot 16-kiri-e-waits-a 3
+  until_log "kiri: waits for wait/0 (2)" 60
+  shot 16-kiri-e-waits-b 12
+  # From here on the test presses Next itself. A piece said wrong, then right; then half of the phrase, its other half,
+  # all of it, and once more alone. The model is slow under the ARM translation: up to a minute and a half for each.
+  adb shell am start -W -n "$KIRI" --es say wrong > /dev/null
+  until_log "said wait/0 .*not yet, try 1" 200 && shot 16-kiri-e-wrong 1
+  until_log "done with wait/0 after 2" 200 && shot 16-kiri-e-right 1
+  adb shell am start -W -n "$KIRI" --es say half > /dev/null
+  until_log "said wait .*not yet, try 1" 200 && shot 16-kiri-e-half 3
+  until_log "done with wait after 4" 600 && shot 16-kiri-e-whole 3
 fi
-for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+# the rest of the lesson, without stopping at the bells
+adb shell am start -W -n "$KIRI" --es say "''" --es waits no > /dev/null
+for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
   adb shell "input keyevent KEYCODE_MEDIA_NEXT; input keyevent KEYCODE_MEDIA_NEXT"
   sleep 1
 done
@@ -94,8 +97,8 @@ adb shell input keyevent KEYCODE_MEDIA_PREVIOUS
 shot 16-kiri-g-again 12
 adb shell input keyevent KEYCODE_MEDIA_PAUSE
 shot 16-kiri-g-paused 1
-# The big quiz over two lessons, quickly and without a button: every answer right; then what it found, and the points.
-adb shell am start -W -n "$KIRI" --es say right --es pace fast --ei quiz 2 > /dev/null
+# The big quiz over two lessons, quickly: every answer right; then what it found, and the points.
+adb shell am start -W -n "$KIRI" --es say right --es waits yes --es pace fast --ei quiz 2 > /dev/null
 shot 16-kiri-i-quiz-a 12
 if [ -n "${KIRI_EAR:-}" ]; then
   until_log "the quiz: knows" 600
@@ -136,7 +139,7 @@ if grep -A 2 "FATAL EXCEPTION" "$OUT/logcat.txt" | grep -q "Process: $PKG" || gr
 fi
 # The grades: the wrong line twice (one more try, then on), then the right one.
 if [ -n "${KIRI_EAR:-}" ]; then
-  for want in "1 stars, try 1" "1 stars, try 2" "3 stars, try 1" "drive 1 finished" "the pace is 1.3" "the quiz: knows 2 of 2" "the pace is 0.85"; do
+  for want in "waits for wait/0 (2)" "said wait/0 .*not yet, try 1" "done with wait/0 after 2" "said wait .*not yet, try 1" "done with wait after 4" "drive 1 finished" "the pace is 1.3" "the quiz: knows 2 of 2" "the pace is 0.85"; do
     grep -q "kiri: .*$want" "$OUT/vox.txt" || { echo "Radio Kiri: not in the log: $want"; grep "kiri: " "$OUT/vox.txt"; exit 4; }
   done
 fi

@@ -105,8 +105,55 @@ private val measured = listOf(
     Triple("です", "", 0.0000f),
 )
 
+// How much of each piece of a phrase was there.
+private val shared = listOf(
+    Triple(listOf("お待ち", "ください"), "oachhi kasaiai", listOf(0.738f, 0.755f)),
+    Triple(listOf("お待ち", "ください"), "o my chku daai", listOf(0.810f, 0.755f)),
+    Triple(listOf("お待ち", "ください"), "o ma k", listOf(0.646f, 0.382f)),
+    Triple(listOf("お待ち", "ください"), "oh may karai", listOf(0.580f, 0.618f)),
+    Triple(listOf("お待ち", "ください"), "ommatchi kdaai", listOf(1.000f, 0.691f)),
+    Triple(listOf("大丈夫", "です"), "taij budds", listOf(0.936f, 0.793f)),
+    Triple(listOf("大丈夫", "です"), "djo boes", listOf(0.827f, 0.600f)),
+    Triple(listOf("大丈夫", "です"), "th j buddes", listOf(0.809f, 0.896f)),
+    Triple(listOf("大丈夫", "です"), "大丈 bo dares", listOf(0.955f, 0.896f)),
+    Triple(listOf("大丈夫", "です"), "daijo bos", listOf(0.955f, 0.496f)),
+    Triple(listOf("申し", "わけ", "ござい", "ません"), "bo shhiwaakeko zos sin", listOf(0.815f, 1.000f, 0.843f, 0.654f)),
+    Triple(listOf("申し", "わけ", "ござい", "ません"), "bo shhiaake go z ma", listOf(0.815f, 0.848f, 0.816f, 0.492f)),
+    Triple(listOf("申し", "わけ", "ござい", "ません"), "moうシはけございません", listOf(1.000f, 0.848f, 1.000f, 1.000f)),
+    Triple(listOf("申し", "わけ", "ござい", "ません"), "mo shwakegoai maan", listOf(0.896f, 1.000f, 0.738f, 0.708f)),
+    Triple(listOf("申し", "わけ", "ござい", "ません"), "mo shhiwaake gozain maan", listOf(1.000f, 1.000f, 1.000f, 0.708f)),
+    Triple(listOf("かし", "こまり", "ました"), "ha sh koma remashha", listOf(0.711f, 0.951f, 0.733f)),
+    Triple(listOf("かし", "こまり", "ました"), "sh kri maashta", listOf(0.496f, 0.664f, 0.931f)),
+    Triple(listOf("かし", "こまり", "ました"), "kaah she coomari maashar", listOf(0.926f, 0.951f, 0.733f)),
+    Triple(listOf("かし", "こまり", "ました"), "kaashhi co marrimared her", listOf(1.000f, 1.000f, 0.654f)),
+    Triple(listOf("かし", "こまり", "ました"), "ka sh coomari maashah", listOf(0.896f, 0.951f, 0.733f)),
+    Triple(listOf("もう", "一度", "お願い", "します"), "mo shma", listOf(0.835f, 0.462f, 0.200f, 0.467f)),
+    Triple(listOf("もう", "一度", "お願い", "します"), "も一ど願します", listOf(0.835f, 1.000f, 0.835f, 1.000f)),
+    Triple(listOf("もう", "一度", "お願い", "します"), "o each door ne guy she mars", listOf(0.365f, 0.843f, 0.859f, 0.881f)),
+    Triple(listOf("もう", "一度", "お願い", "します"), "noicchi do ne chimas", listOf(0.659f, 1.000f, 0.518f, 0.931f)),
+    Triple(listOf("もう", "一度", "お願い", "します"), "moicchi deega shmas", listOf(0.835f, 0.908f, 0.541f, 0.862f)),
+    Triple(listOf("おま", "たせ", "いたし", "ました"), "omta said tahi maashta", listOf(0.835f, 0.926f, 0.738f, 0.931f)),
+    Triple(listOf("おま", "たせ", "いたし", "ました"), "omomaar say ytahiashashta", listOf(0.882f, 0.630f, 0.908f, 0.733f)),
+    Triple(listOf("おま", "たせ", "いたし", "ました"), "omatasah shmaashta", listOf(1.000f, 0.896f, 0.554f, 0.931f)),
+    Triple(listOf("おま", "たせ", "いたし", "ました"), "엄마た sayしました", listOf(0.200f, 1.000f, 0.554f, 1.000f)),
+    Triple(listOf("おま", "たせ", "いたし", "ました"), "omoma yash", listOf(0.882f, 0.200f, 0.200f, 0.610f)),
+)
+
 fun main() {
     var bad = 0
+    for ((parts, heard, want) in shared) {
+        val got = KiriSounds.shares(parts, heard)
+        if (got.size != want.size || got.zip(want).any { (a, b) -> abs(a - b) > 0.02f }) {
+            bad++
+            println("$parts / $heard: $got, not $want")
+        }
+    }
+    // the score: said as Ren says it, at once: all of it; slowly and late: less; worth something as long as it is right
+    for ((got, want) in listOf(KiriSounds.score(1f, 1.5, 1.5, 2.0).sum to 100, KiriSounds.score(0.5f, 6.0, 1.5, 20.0).sum to 20, KiriSounds.score(0.75f, 1.6, 1.5, 4.0).sum to 80, KiriSounds.score(1f, 0.9, 0.0, 3.0).sum to 100))
+        if (got != want) {
+            bad++
+            println("a score of $got, not $want")
+        }
     for ((want, heard, score) in measured) {
         val got = KiriSounds.grade(want, heard)
         if (abs(got - score) > 0.002f) {
@@ -124,6 +171,6 @@ fun main() {
             bad++
             println("$words meant by $heard: not $right")
         }
-    println("${measured.size} scores, $bad wrong")
+    println("${measured.size} scores, ${shared.size} phrases in pieces, $bad wrong")
     if (bad > 0) exitProcess(1)
 }

@@ -10,8 +10,9 @@ class KiriActivity : Activity() {
     companion object {
         const val PLAY = "play" // started with this extra: the drive begins at once
         private const val QUIZ = "quiz" // a debug build: the big quiz, over so many lessons
+        private const val WAITS = "waits" // a debug build: yes or no, stops at the bells
         private const val PACE = "pace" // a debug build: slow, easy, normal or fast
-        private const val SAY = "say" // a debug build: what its microphone hears from now on: "right", "wrong", or "" for the real one
+        private const val SAY = "say" // a debug build: what its microphone hears from now on: "right", "wrong", "half", or "" for the real one
     }
 
     private lateinit var page: KiriPage
@@ -32,9 +33,10 @@ class KiriActivity : Activity() {
 
     private fun startIfAsked(i: Intent?) {
         if (BuildConfig.DEBUG) i?.getStringExtra(SAY)?.let { how ->
-            KiriPlayer.testMic = if (how.isEmpty()) null else ({ c, show -> testLine(c, show, how == "right") })
-            if (how == "wrong") KiriPlayer.testTurn()
+            KiriPlayer.testMic = if (how.isEmpty()) null else ({ c, show, mode, tries -> testLine(c, show, mode, if (tries == 0) how else "right") })
+            if (how == "wrong" || how == "half") KiriPlayer.testTurn(how == "half")
         }
+        if (BuildConfig.DEBUG) i?.getStringExtra(WAITS)?.let { KiriState.waits = it == "yes" }
         if (BuildConfig.DEBUG) i?.getStringExtra(PACE)?.let {
             KiriState.pace = it
             KiriPlayer.tune()
@@ -49,10 +51,15 @@ class KiriActivity : Activity() {
         KiriPlayer.play(this)
     }
 
-    private fun testLine(c: Context, show: String, right: Boolean): Mic {
+    // how: "wrong" says something else the first time, "half" only the first piece of a phrase; then it is said right.
+    private fun testLine(c: Context, show: String, mode: Int, how: String): Mic {
         val p = KiriBook.phrases.getValue(show.substringBefore('/'))
-        val ja = show.substringAfter('/', "").toIntOrNull()?.let { p.parts[it].ja + "。" } ?: p.ja
-        return KiriPlayer.lineMic(c, if (right) "ren${KiriState.voice}|${KiriBook.FULL}|$ja" else "cat|${KiriBook.CAT}|" + KiriBook.say.getValue("hello")[0])
+        val i = show.substringAfter('/', "").toIntOrNull() ?: if (how == "half") 0 else null
+        return KiriPlayer.lineMic(c, when {
+            how == "wrong" -> "cat|${KiriBook.CAT}|" + KiriBook.say.getValue("hello")[0]
+            mode == KiriDrive.MEAN -> "cat|${KiriBook.CAT}|" + (i?.let { p.parts[it].en.replaceFirstChar { x -> x.uppercaseChar() } + "." } ?: p.en)
+            else -> "ren${KiriState.voice}|${KiriBook.FULL}|" + (i?.let { p.parts[it].ja + "。" } ?: p.ja)
+        })
     }
 
     override fun onResume() {

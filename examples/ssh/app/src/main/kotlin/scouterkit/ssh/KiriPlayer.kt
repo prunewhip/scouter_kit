@@ -64,6 +64,7 @@ object KiriPlayer {
     private const val AHEAD = 35L * RATE // decoded this far ahead...
     private const val BEHIND = 45L * RATE // ...and kept this far back
     private const val SLOW = 0.82f
+    private const val PATIENCE = 8000L // Next was pressed: so long for the first word
     private const val AUTO = -9
     private const val BOW = 16f // how deep the music bows to a voice
     private const val WHEEL = 3 * 60_000L // resting this long, the wheel is the music's again
@@ -96,7 +97,7 @@ object KiriPlayer {
     @Volatile private var tempo = 1f // the whole show slower or faster, at the same pitch
     @Volatile var done: KiriDrive? = null // the one that ended last: what it brought is on the page
         private set
-    @Volatile var willHear = false // the ear and the microphone are there: the big quiz listens by itself
+    @Volatile var willHear = false // the ear and the microphone are there
         private set
     private val lock = Any() // a change of drive and the place in it belong together
     @Volatile var resting = false // a drive is over and nothing plays until a button says so
@@ -175,14 +176,14 @@ object KiriPlayer {
     // Paused: the line it was in starts again afterwards.
     fun pause(again: Boolean = false) {
         if (!playing) return
-        quit()
+        val asked = asking?.takeIf { score == null }
+        quit(asked != null)
         playing = false
         resume = again
         pausedAt = SystemClock.elapsedRealtime()
         drive?.let { d ->
             settle()
-            val i = said(d, d.cueAt(position))
-            leap(d.cues.getOrNull(i)?.at ?: 0.0)
+            if (asked == null) leap(d.cues.getOrNull(said(d, d.cueAt(position)))?.at ?: 0.0) // else it asks again
         }
         if (!again) dropFocus()
         wake?.release()
@@ -389,6 +390,7 @@ object KiriPlayer {
         val quick = t - nextAt < DOUBLE
         nextAt = t
         replay = -1
+        if (quick && held && asking != null) return skip()
         if (quick) quit()
         val d = drive ?: return
         when {
@@ -401,6 +403,7 @@ object KiriPlayer {
                 listener?.stop() // that was it
                 return
             }
+            d.host != null && asking != null && !holding && !again -> home() // the cat's praise is cut short: on
             speak(c) -> return
             else -> {
                 settle()
@@ -425,18 +428,33 @@ object KiriPlayer {
     private var waking = false
     private var listener: VoiceListener? = null
     private var turn = 0 // which listening it is: what comes late from an older one is dropped
+    @Volatile var aim: Int? = null // the one piece of it that is said again by itself
+        private set
+    @Volatile var score: KiriSounds.Score? = null // the last answer's
+        private set
+    @Volatile var holding = false // the bell rang: it waits for Next
+        private set
+    @Volatile var won = 0 // the points the last answer brought
+        private set
     private var tries = 0
     private var combo = 0 // good ones in a row
-    private var again = false // after the cat's answer: the player once more
+    private var again = false // after the cat's words: the bell, and the player once more
+    private var helped = false // Ren said it again since the question was asked
+    private var alone = false // so now it is said once more without him
+    private var held = false // it was asked with a bell, and waits for this answer
+    private var nth = 0 // how often the bell was followed by nothing
+    private var near = 0f // how close the last try was
+    private var bellAt = 0L
+    private var spokeAt = 0L // when speech began; 0: it has not
     private var told = false // that the ear is not here yet
-    var testMic: ((Context, String) -> Mic)? = null // a debug build's test speaks through this
+    var testMic: ((Context, String, Int, Int) -> Mic)? = null // a debug build's test speaks through this, and presses Next itself
 
-    // That test again: Next at the first phrase the player says alone (a question has no second try).
-    fun testTurn() {
+    // That test again: at the first piece, or the first whole phrase, the player is to say.
+    fun testTurn(whole: Boolean) {
         val d = onAir ?: return
-        val i = d.cues.indices.firstOrNull { d.cues[it].mode == KiriDrive.TURN && d.askAt(it)?.mode == KiriDrive.TURN } ?: return
-        if (d === drive) leap(d.cues[i].at)
-        next()
+        val i = d.cues.indices.firstOrNull { i -> d.cues[i].text == KiriDrive.OPEN && d.askAt(i).let { it != null && it.mode != KiriDrive.MEAN && (it.piece == null) == whole } } ?: return
+        if (asking != null) quit()
+        leap(d.cues[i].at)
     }
 
     // The drive that goes on: the one playing, or the one an aside interrupts.
@@ -514,24 +532,63 @@ object KiriPlayer {
             told = true
             asking = a
             again = false
-            swap(KiriDrive.answer(h, a, 0, "unready", 0, false, null))
+            swap(KiriDrive.answer(h, a, 0, "unready", 0, null, false, null, emptyList()))
             return true
         }
-        tries = 0
+        if (d.host == null) fresh()
         listen(c, h, a)
         return true
     }
 
+    private fun fresh() {
+        tries = 0
+        aim = null
+        helped = false
+        alone = false
+        near = 0f
+        bellAt = SystemClock.elapsedRealtime()
+    }
+
+    // The bell rings, and the show waits here until Next is pressed. Nothing for a while: a gentle word, twice; then only
+    // the music; after some minutes it pauses, and Play asks again.
+    private fun hold(h: KiriDrive, a: KiriDrive.Ask, n: Int = 0) {
+        if (n == 0) bellAt = SystemClock.elapsedRealtime()
+        asking = a
+        again = false
+        nth = n
+        held = true
+        holding = true
+        Log.i(ScouterService.TAG, "kiri: waits for ${a.key}${(aim ?: a.piece)?.let { "/$it" } ?: ""} ($n)")
+        phase().let { swap(KiriDrive.hold(h, a, aim, n, it), it) }
+        if (testMic != null) main.postDelayed({ if (holding && asking === a) next() }, 1500)
+    }
+
+    // Where in the round of the music it is: what comes next starts there, and the beat never stumbles.
+    private fun phase() = now() % (KiriBook.loopFrames.toDouble() / RATE)
+
     private fun listen(c: Context, h: KiriDrive, a: KiriDrive.Ask) {
         val e = ear ?: return home()
         asking = a
+        holding = false
+        again = false
         heard = ""
         stars = 0
+        score = null
+        spokeAt = 0
         val my = ++turn
-        swap(KiriDrive.listening(h, a, false))
-        val l = VoiceListener(e, false, true, onPartial = {}, onPhrase = { t -> main.post { understood(my, t) } }, onEnd = { why -> main.post { silent(my, why) } },
-            flushOnStop = true, onLive = { main.post { if (my == turn && drive?.host != null) swap(KiriDrive.listening(h, a, true)) } },
-            mic = LateMic(testMic?.invoke(c, a.show) ?: HubMic(c, "kiri"), SystemClock.elapsedRealtime() + 450))
+        phase().let { swap(KiriDrive.listening(h, a, false, it), it) }
+        val l = VoiceListener(e, false, false, onPartial = {},
+            onPhrase = { t ->
+                val s = e.seconds
+                main.post { understood(my, t, s) }
+            },
+            onEnd = { why -> main.post { silent(my, why) } },
+            onSpeaking = { on -> if (on && spokeAt == 0L) spokeAt = SystemClock.elapsedRealtime() }, flushOnStop = true,
+            onLive = {
+                main.post { if (my == turn && drive?.host != null) phase().let { swap(KiriDrive.listening(h, a, true, it), it) } }
+                main.postDelayed({ if (my == turn && spokeAt == 0L) listener?.stop() }, PATIENCE)
+            },
+            mic = LateMic(testMic?.invoke(c, a.key + ((aim ?: a.piece)?.let { "/$it" } ?: ""), a.mode, tries) ?: HubMic(c, "kiri"), SystemClock.elapsedRealtime() + 450))
         listener = l
         l.start()
     }
@@ -546,108 +603,156 @@ object KiriPlayer {
         override fun stop() = mic.stop()
     }
 
-    private fun understood(my: Int, t: String) {
+    private fun understood(my: Int, t: String, took: Double) {
         val a = asking ?: return
         val h = drive?.host ?: return
         if (my != turn) return
         turn++
+        listener?.stop()
         listener = null
         tries++
         val p = KiriBook.phrases.getValue(a.key)
-        val piece = a.piece?.let { p.parts.getOrNull(it) }
-        val want = piece?.ja ?: p.ja
+        val i = aim ?: a.piece
+        val bits = if (i == null) p.pieces.indices.toList() else if (i >= p.cut) p.join[i - p.cut] else emptyList() // what it is made of
+        val names = bits.map { p.parts[it].ja }
+        val want = i?.let { p.parts.getOrNull(it)?.ja } ?: p.ja
         // the ear's two readings: the better one
-        heard = t.split('\n').maxByOrNull { KiriSounds.grade(want, it) } ?: t
-        val near = KiriSounds.grade(want, heard)
-        // asked for a meaning, or for the first or the second: that counts, and so does the Japanese itself
-        val question = a.mode == KiriDrive.MEAN || a.mode == KiriDrive.WHICH
-        val answered = when (a.mode) {
-            KiriDrive.MEAN -> KiriSounds.meant(p.means.getOrNull(a.piece ?: 0).orEmpty(), t)
-            KiriDrive.WHICH -> KiriSounds.means(if (a.first) listOf("first") else listOf("second", "two"), t) ||
-                a.first && KiriSounds.means(listOf("one"), t) && !KiriSounds.means(listOf("second"), t)
-            else -> false
+        heard = t.split('\n').maxByOrNull { x -> KiriSounds.grade(want, x) + if (bits.isEmpty()) 0f else KiriSounds.shares(names, x).min() } ?: t
+        val before = near
+        near = KiriSounds.grade(want, heard)
+        val there = if (bits.isEmpty()) listOf(near) else KiriSounds.shares(names, heard)
+        val big = if (i == null) KiriSounds.shares(p.chunks.map { p.parts[it].ja }, heard) else listOf(near) // the same by longer pieces
+        val said = near >= KiriSounds.GOOD && big.min() >= KiriSounds.PART && there.min() >= KiriSounds.BIT
+        val meaning = a.mode == KiriDrive.MEAN && aim == null
+        val right = if (meaning) KiriSounds.meant(p.means.getOrNull(a.piece ?: if (p.join.isEmpty()) 0 else p.cut).orEmpty(), t) else said
+        val quiz = h.lesson == KiriDrive.QUIZZES
+        if (quiz && tries == 1 && (a.mode != KiriDrive.MEAN || a.key !in h.results)) { // the first answer counts; what it means, until it is to be said
+            h.results[a.key] = right
+            KiriState.found(a.key, right)
         }
-        val right = answered || near >= KiriSounds.GOOD || tries > 1 && h.lesson != KiriDrive.QUIZZES && near >= KiriSounds.SECOND
-        stars = if (!right) 1 else if (answered || near >= KiriSounds.GREAT) 3 else 2
-        Log.i(ScouterService.TAG, "kiri: said ${a.show} (asked ${a.mode}), heard \"${t.replace("\n", "\" / \"")}\", near ${"%.2f".format(java.util.Locale.ROOT, near)}, $stars stars, try $tries")
-        answer(h, a, if (answered) "right" else if (!right && question) "wrong" else if (stars == 3) "great" else if (right) "good" else if (h.lesson == KiriDrive.QUIZZES) "wrong" else "close", !question && h.lesson != KiriDrive.QUIZZES)
+        Log.i(ScouterService.TAG, "kiri: said ${a.key}${i?.let { "/$it" } ?: ""} (asked ${a.mode}), heard \"${t.replace("\n", "\" / \"")}\", near ${two(near)}, pieces ${there.joinToString(" ") { two(it) }}, ${if (right) "right" else "not yet"}, try $tries")
+        if (!meaning) if (i != null) KiriState.piece("${a.key}/$i", right) else for ((n, x) in big.withIndex()) KiriState.piece("${a.key}/${p.chunks[n]}", x >= KiriSounds.PART)
+        val stuck = !right && tries % 4 == 0
+        val weak = there.indices.minBy { there[it] }
+        when {
+            right && aim != null -> { // that piece is right now: all of it
+                aim = null
+                fix(h, a, "whole", emptyList(), "part_yes", false)
+            }
+            right && helped && !alone && i == null && !meaning && !quiz -> {
+                alone = true
+                fix(h, a, "own", emptyList(), "own", false)
+            }
+            right -> finish(h, a, there, weak, if (meaning) 1f else near, took)
+            meaning -> fix(h, a, "same", emptyList(), if (said) "english" else "wrong", stuck)
+            bits.isEmpty() -> fix(h, a, "again", emptyList(), if (tries > 1 && near > before + 0.05f) "closer" else "part_again", stuck, near >= 0.35f)
+            there.max() < KiriSounds.PART -> fix(h, a, "far", emptyList(), if (near < 0.3f) "other" else "far", stuck)
+            else -> {
+                aim = bits[weak]
+                fix(h, a, "part", there.indices.filter { it != weak && there[it] >= KiriSounds.PART }.map { bits[it] }, "part_fix", stuck, true)
+            }
+        }
     }
 
-    // Nothing was said, or it could not be heard.
+    private fun two(x: Float) = "%.2f".format(java.util.Locale.ROOT, x)
+
+    // Kindly, how it goes; then the bell, and it waits for the next try.
+    private fun fix(h: KiriDrive, a: KiriDrive.Ask, kind: String, had: List<Int>, words: String, stuck: Boolean, partly: Boolean = false) {
+        if (kind != "own") {
+            helped = true
+            alone = false
+        }
+        stars = if (kind == "own" || kind == "whole") 2 else 1
+        again = true
+        swap(KiriDrive.fix(h, a, kind, aim, had, words, stuck, partly))
+    }
+
+    // Right: the score, the points (a first try counts double), and whether it came from memory.
+    private fun finish(h: KiriDrive, a: KiriDrive.Ask, there: List<Float>, weak: Int, close: Float, took: Double) {
+        val first = tries == 1
+        val whole = a.piece == null && a.mode != KiriDrive.MEAN
+        val s = KiriSounds.score(close, took, h.length(a, null) / tempo, max((if (spokeAt > 0) spokeAt else SystemClock.elapsedRealtime()) - bellAt, 0L) / 1000.0)
+        score = s
+        stars = if (s.sum >= 80) 3 else 2
+        combo++
+        won = if (first) s.sum else max(s.sum / 20 * 10, 10)
+        h.asked++
+        h.earned += won
+        KiriState.addLight(won)
+        KiriState.spoke(a.show, stars)
+        val memory = first && whole && !a.hint
+        val more = ArrayList<String>()
+        if (whole && h.lesson != KiriDrive.QUIZZES) h.mine[a.key] = memory || h.mine[a.key] == true
+        if (memory) more += if (KiriState.own(a.key) == KiriState.OWN) "yours" else "memory"
+        if ((memory || !first && whole) && h.moved.add(a.key)) if (memory) KiriState.knows(a.key) else KiriState.back(a.key)
+        val polish = weak.takeIf { whole && first && there[weak] < KiriSounds.CLEAR }
+        if (whole && more.isEmpty() && polish == null && s.beat < 10) more += if (took > h.length(a, null) / tempo) "tip_slow" else "tip_fast"
+        Log.i(ScouterService.TAG, "kiri: done with ${a.show} after $tries: ${s.sum} of 100 (close ${s.close}, rhythm ${s.beat}, quick ${s.quick}), +$won${if (memory) ", from memory" else ""}")
+        swap(KiriDrive.answer(h, a, stars, if (a.mode == KiriDrive.MEAN) "right" else if (stars == 3) "great" else "good", combo - 1, s, whole, polish, more))
+    }
+
+    // Next was pressed and nothing was said, or it could not be heard.
     private fun silent(my: Int, why: String) {
         val a = asking ?: return
         val h = drive?.host ?: return
         if (my != turn) return
         turn++
         listener = null
-        tries++
         stars = 0
-        val deaf = why.isNotEmpty() && why != "nothing heard"
         Log.i(ScouterService.TAG, "kiri: nothing said for ${a.show}: $why")
-        if (deaf) {
-            tries = 2
-            h.deaf = true // the big quiz goes on without listening
-        }
-        val quiz = h.lesson == KiriDrive.QUIZZES // asked once more there, without the answer
-        answer(h, a, if (deaf) "deaf" else if (!quiz) "none" else if (tries < 2) "exam_none" else "exam_skip", !deaf)
+        val deaf = why.isNotEmpty()
+        if (deaf) h.deaf = true // the show goes on without waiting
+        again = !deaf
+        swap(KiriDrive.answer(h, a, 0, if (deaf) "deaf" else "none", 0, null, false, null, emptyList()))
     }
 
-    // The grade is kept, and the cat says it. Not right: the phrase again, slowly, and one more try; then it goes on.
-    private fun answer(h: KiriDrive, a: KiriDrive.Ask, pool: String, retry: Boolean) {
-        val right = stars >= 2
-        again = !right && retry && tries < 2
-        combo = if (right) combo + 1 else if (again) combo else 0
-        if (heard.isNotEmpty() && !again) { // silence is never wrong
-            h.asked++
-            if (right) h.good++
-            KiriState.spoke(a.show, stars)
-            h.spoken += KiriState.STAR * stars
-            KiriState.addLight(KiriState.STAR * stars)
-            if (h.lesson == KiriDrive.QUIZZES) { // known: it can be said (what it means counts until it is asked for)
-                if (a.mode != KiriDrive.MEAN || a.key !in h.results) h.results[a.key] = right
-                KiriState.found(a.key, h.results[a.key] == true)
-            }
-            // when the phrase comes round again: at most one step a drive, and only the whole phrase sends it further away
-            if ((!right || a.piece == null && tries == 1) && h.moved.add(a.key)) if (right) KiriState.knows(a.key) else KiriState.back(a.key)
+    // Two quick presses: never mind this one. It comes back another day.
+    private fun skip() {
+        val a = asking ?: return
+        val h = drive?.host ?: return
+        if (score == null) {
+            if (h.moved.add(a.key)) KiriState.back(a.key)
+            if (a.piece == null && h.lesson != KiriDrive.QUIZZES) h.mine.putIfAbsent(a.key, false)
         }
-        val hard = if (a.piece != null || heard.isEmpty()) null
-            else KiriBook.phrases.getValue(a.key).parts.withIndex().minByOrNull { KiriSounds.grade(it.value.ja, heard) }?.index
-        val over = !right && !again && pool in listOf("close", "none") // two tries, and on
-        swap(KiriDrive.answer(h, a, stars, if (over) "move" else pool, max(combo - 1, 0), again, hard, h.lesson == KiriDrive.QUIZZES))
+        combo = 0
+        Log.i(ScouterService.TAG, "kiri: skips ${a.show}")
+        quit()
+        changed()
     }
 
     // An aside has played to its end.
     private fun asideOver(d: KiriDrive) {
-        val c = app ?: return
         if (drive !== d || !playing) return
         val h = d.host ?: return
         val a = asking
         when {
             listener != null -> listener?.stop() // nobody stopped talking: what there is
-            again && a != null -> {
-                again = false
-                listen(c, h, a)
-            }
+            a != null && again -> hold(h, a)
+            a != null && holding -> if (nth < 2) hold(h, a, nth + 1) else pause()
             else -> home()
         }
     }
 
     // Back to the drive: the line after what was asked, or the one a review came before.
-    private fun home() {
+    private fun home(asked: Boolean = false) {
         val h = drive?.host ?: return
-        val at = asking?.let { h.cues[it.line].at } ?: h.signOff
+        val at = asking?.let { h.cues[if (asked) it.start else it.line].at } ?: h.signOff
         asking = null
         again = false
+        holding = false
+        held = false
+        score = null
+        aim = null
         swap(h, max(at, 0.0))
         last = h.cueAt(at) - 1
     }
 
     // Leaves what is being said or graded.
-    private fun quit() {
+    private fun quit(asked: Boolean = false) {
         turn++
         listener?.stop()
         listener = null
-        home()
+        home(asked)
     }
 
     // Before the last line: how the speaking went, and the points, counted up.
@@ -655,12 +760,10 @@ object KiriPlayer {
         if (drive !== h || !playing) return
         asking = null
         again = false
-        h.finish = if (h.lesson == KiriDrive.PRACTICE) KiriState.PRACTICE else KiriState.LESSON
-        KiriState.addLight(h.finish)
         val now = KiriBook.rank(KiriState.light)
-        val rules = !KiriState.rules
+        val rules = !KiriState.rules && h.earned > 0
         if (rules) KiriState.rules = true
-        Log.i(ScouterService.TAG, "kiri: ${h.earned} points (finishing ${h.finish}, speaking ${h.spoken}, luck ${h.luck}), ${KiriState.light} in all, ${now?.name}" +
+        Log.i(ScouterService.TAG, "kiri: ${h.earned} points for ${h.asked} answers, ${h.average} on average, ${KiriState.light} in all, ${now?.name}" +
             if (h.lesson == KiriDrive.QUIZZES) "; the quiz: knows ${h.results.values.count { it }} of ${h.results.size}" else "")
         swap(KiriDrive.review(h, now?.takeIf { it.says.isNotEmpty() && KiriState.light - h.earned < it.from }, rules))
     }
@@ -733,23 +836,18 @@ object KiriPlayer {
             for (k in seen..i) d.cues.getOrNull(k)?.let { count(d, it, k) }
             last = i
             show()
-            // the big quiz has asked: it listens by itself
+            // a question was asked: the bell, and it waits
             val c = app ?: return
-            if (d.host == null && !d.deaf && ear != null && mayHear(c) && (seen..i).any { d.cues.getOrNull(it)?.text == KiriDrive.OPEN }) speak(c)
+            if (d.host != null || d.deaf || ear == null || !KiriState.waits || !mayHear(c)) return
+            val a = (seen..i).firstOrNull { k -> d.cues[k].text == KiriDrive.OPEN || d.cues[k].text == KiriDrive.YOURS && d.cues.getOrNull(k - 1)?.text == KiriDrive.OPEN }
+                ?.let { d.askAt(it) } ?: return
+            fresh()
+            hold(d, a)
         }
     }
 
     private fun count(d: KiriDrive, c: KiriDrive.Cue, i: Int) {
         if (c.key != null) KiriState.heard(c.key)
-        val luck = when (c.text) {
-            KiriDrive.JACKPOT -> KiriState.THREE
-            KiriDrive.PAIR -> KiriState.TWO
-            else -> 0
-        }
-        if (luck > 0 && d.paid.add(i)) { // once: Back plays it again, for nothing
-            d.luck += luck
-            KiriState.addLight(luck)
-        }
         if (c.text == KiriDrive.CAPSULE) d.prize?.let { KiriState.won(it) }
         if (c.mode == KiriDrive.FACT) d.fact?.let { KiriState.told(it) }
         if (i % 12 == 11) KiriState.save()
