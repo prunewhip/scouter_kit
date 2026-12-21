@@ -48,7 +48,7 @@ object KiriBook {
     // join: the pieces that are learned as one; what they make follows after the pieces in parts.
     class Phrase(val key: String, val ja: String, val romaji: String, val en: String, val beats: List<Int>, val parts: List<Part>, val join: List<List<Int>>,
                  val sits: List<Pair<String, String>>, val ask: String, val remind: String, val note: String, val over: String?, val means: List<List<String>>,
-                 val tune: List<Int>, val curve: FloatArray, val whole: List<String>) {
+                 val tune: List<Int>, val curve: FloatArray, val whole: List<String>, val who: String = "ren") { // who: whose voice says it (Hana: the plain ones)
         fun words(i: Int?) = (if (i == null) null else means.getOrNull(i)) ?: whole // what counts as the meaning
         val all = (means.flatten() + whole).distinct().filter { it.trim().length > 2 && it !in VAGUE } // and this much is close
         val cut = parts.size - join.size // so many pieces there are
@@ -180,7 +180,7 @@ object KiriBook {
                 p.optJSONArray("join")?.rows { ints() } ?: emptyList(),
                 p.getJSONArray("sits").rows { getString(0) to getString(1) }, p.getString("ask"), p.getString("remind"),
                 p.getString("note"), p.optString("over").ifEmpty { null }, p.getJSONArray("means").rows { strings() },
-                p.getJSONArray("tune").ints(), p.getJSONArray("curve").let { a -> FloatArray(a.length()) { a.getDouble(it).toFloat() } }, p.getJSONArray("whole").strings())
+                p.getJSONArray("tune").ints(), p.getJSONArray("curve").let { a -> FloatArray(a.length()) { a.getDouble(it).toFloat() } }, p.getJSONArray("whole").strings(), p.optString("who", "ren"))
         }
         capsules = b.getJSONArray("capsules").rows { Capsule(getString(0), getInt(1), getString(2), getString(3)) }
         say = b.getJSONObject("say").map { getJSONArray(it).strings() }
@@ -886,9 +886,9 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
 
     private fun cat(text: String, show: String? = null, mode: Int = LISTEN) = speak("cat", text, show = show, mode = mode)
     private fun one(what: String, show: String? = null, mode: Int = LISTEN) = cat(pick(book.say.getValue(what)), show, mode)
-    private fun say(key: String, speed: String = KiriBook.FULL, mode: Int = LISTEN) = speak("ren", phrase(key).ja, speed, key, mode = mode)
+    private fun say(key: String, speed: String = KiriBook.FULL, mode: Int = LISTEN) = speak(phrase(key).who, phrase(key).ja, speed, key, mode = mode)
     private fun part(key: String, i: Int, speed: String = KiriBook.FULL, mode: Int = LISTEN) =
-        speak("ren", piece(key, i).ja + "。", speed, show = "$key/$i", mode = mode)
+        speak(phrase(key).who, piece(key, i).ja + "。", speed, show = "$key/$i", mode = mode)
 
     // The bell, and a gap that is yours. Just before it Vox takes over, and waits for Next (OPEN; KiriPlayer.tick).
     private fun yourTurn(show: String?, beats: Int = 6, mode: Int = TURN, text: String = YOURS) {
@@ -1298,7 +1298,7 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
                 "fire" -> fires += Fire(t, s.getDouble("level").toFloat())
                 "cat" -> cat(s.getString("text"))
                 "one" -> one(s.getString("what"))
-                "say" -> s.optString("who", "ren").let { if (it == "ren") say(key, speed) else speak(it, phrase(key).ja, speed, key) } // Hana, too
+                "say" -> s.optString("who").let { if (it.isEmpty()) say(key, speed) else speak(it, phrase(key).ja, speed, key) } // whose phrase it is, or as told
                 "part" -> part(key, i, speed)
                 "piece" -> explain(key, i)
                 "bit" -> bit(key, i)
