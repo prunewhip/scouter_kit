@@ -1687,7 +1687,7 @@ class KiriService : Service() {
         val style = Notification.MediaStyle()
         KiriPlayer.token()?.let { style.setMediaSession(it) }
         val note = Notification.Builder(this, CHANNEL).setSmallIcon(Icon.createWithResource(this, R.drawable.ic_kiri_note)).setContentTitle("Radio Kiri")
-            .setContentText("Polite Japanese, by ear").setContentIntent(open).setStyle(style).setOngoing(true).build()
+            .setContentText("Japanese by ear, on to anime").setContentIntent(open).setStyle(style).setOngoing(true).build()
         val media = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
         for (type in if (KiriPlayer.mayHear(this)) listOf(media or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE, media) else listOf(media)) try {
             startForeground(NOTE, note, type)

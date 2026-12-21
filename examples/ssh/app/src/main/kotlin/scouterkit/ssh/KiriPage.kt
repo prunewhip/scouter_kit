@@ -338,7 +338,7 @@ class KiriPage(private val a: Activity) {
             KiriDrive.QUIZ, KiriDrive.HOW -> if (mine) "Your turn! Say it in Japanese" else "Say it in Japanese"
             KiriDrive.MEAN -> if (mine) "Your turn! What does it mean?" else "What does it mean?"
             KiriDrive.SLOWLY -> "Your turn! Slowly"
-            else -> "Listen"
+            else -> if (c.who == "hana") "Hana says" else "Listen"
         }
         val turn = mine || c.mode == KiriDrive.TURN || c.mode == KiriDrive.SLOWLY || c.mode == KiriDrive.ALONG // gold: now it is you
         if (c.text == KiriDrive.BELL) return Says("That is the bell", "Your turn!", small = "When you hear it, say it out loud.", turn = true)
@@ -351,7 +351,7 @@ class KiriPage(private val a: Activity) {
         val sounds = part?.read ?: p.read
         val en = part?.en ?: p.en
         return when (c.mode) { // a question never shows its answer
-            KiriDrive.QUIZ -> Says(head, en, small = if (mine || c.text.startsWith("In Japanese") || c.who == "ren") "" else c.text, turn = turn)
+            KiriDrive.QUIZ -> Says(head, en, small = if (mine || c.text.startsWith("In Japanese") || KiriDrive.ja(c.who)) "" else c.text, turn = turn)
             KiriDrive.HOW -> Says(head, en, turn = turn)
             KiriDrive.MEAN -> Says(head, romaji, sounds, turn = turn)
             else -> Says(head, romaji, sounds, en, turn)
@@ -416,6 +416,7 @@ class KiriPage(private val a: Activity) {
         lantern.on = on
         val c = if (on) KiriPlayer.cue else null
         stage.who = c?.who ?: ""
+        stage.hana = on && (show ?: d)?.hana == true
         say(goLabel, if (on) "Pause" else if (d == null) "Start" else "Keep going")
         val redo = KiriState.redo()
         say(backLabel, if (d != null) "Say it again" else if (redo != null) "Lesson ${redo + 1} again" else "Last lesson")
@@ -441,7 +442,7 @@ class KiriPage(private val a: Activity) {
         say(ears, lacks)
         say(count, "%,d points".format(KiriState.light))
         bar.fraction = KiriPlayer.fraction
-        say(episode, show?.title ?: "Polite Japanese for the road")
+        say(episode, show?.title ?: "Japanese for the road, on to anime")
         val s = says(d, on)
         paper.color = if (s.turn) GLOW else PAPER
         head.setTextColor(if (s.turn) INK else RED)
@@ -500,7 +501,8 @@ class KiriPage(private val a: Activity) {
             "Don't know it?" to "Say: I don't know. You hear the answer, and on it goes. It comes back another time. A close guess counts.",
             "Next lesson, now" to "Press Next three times, quickly.",
             "Quizzes and tests" to "Four questions after each lesson, a test after each part. Quiz me asks about everything. Your grades are in Progress.",
-            "It misheard me" to "Marked wrong, but you said it right? Tap it. You go on, with no points, and that question is left out of your grade. Honest practice.")
+            "It misheard me" to "Marked wrong, but you said it right? Tap it. You go on, with no points, and that question is left out of your grade. Honest practice.",
+            "Polite, then plain" to "First the polite Japanese of the inn. Then Hana, Ren's friend, says the same things the plain way, the way anime does.")
         for ((i, s) in steps.withIndex()) {
             val row = LinearLayout(a).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
             row.addView(word("${i + 1}", 24f, PAPER, SERIF).apply { background = rounded(RED, a.dp(25).toFloat()) }, lp(a.dp(50), a.dp(50)))
@@ -1077,6 +1079,7 @@ class KiriStage(context: Context) : View(context) {
     private val inn: Drawable = context.getDrawable(R.drawable.kiri_inn)!!
     private val ren: Drawable = context.getDrawable(R.drawable.kiri_ren)!!
     private val cat: Drawable = context.getDrawable(R.drawable.kiri_cat)!!
+    private val pal: Drawable = context.getDrawable(R.drawable.kiri_hana)!!
     private val mist = Paint(Paint.ANTI_ALIAS_FLAG)
     private val line = Paint(Paint.ANTI_ALIAS_FLAG)
     private val edge = Paint()
@@ -1085,6 +1088,12 @@ class KiriStage(context: Context) : View(context) {
     private var drift = 0f
     private var at = 0L
     var who = ""
+    var hana = false // Ren's friend, in her lessons
+        set(v) {
+            if (v == field) return
+            field = v
+            invalidate()
+        }
     var foot = 0 // where the note begins: they stand behind it
         set(v) {
             if (v == field) return
@@ -1137,6 +1146,7 @@ class KiriStage(context: Context) : View(context) {
         val beat = if (live) KiriPlayer.position / KiriBook.BEAT else 0.0
         val bounce = if (live) abs(sin(beat * PI)).toFloat() else 0f
         val tall = min(h - 78 * d, w * 0.84f)
+        if (hana) figure(c, pal, w * 0.70f, h, tall * 0.8f * 240f / 270f, tall * 0.8f, bounce * (if (who == "hana") 7f else 3f) * d)
         figure(c, ren, w * 0.31f, h, tall * 240f / 270f, tall, bounce * (if (who == "ren") 7f else 3f) * d)
         figure(c, cat, w * 0.80f, foot + 6 * d, tall * 0.46f, tall * 0.46f, bounce * (if (who == "cat") 10f else 4f) * d)
         fog(c, w, h, 0.90f, 0.035f, 60, -14f, thin)

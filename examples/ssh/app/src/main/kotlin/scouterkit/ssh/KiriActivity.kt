@@ -12,6 +12,7 @@ class KiriActivity : Activity() {
         const val PLAY = "play" // started with this extra: the drive begins at once
         private const val TEST = "test" // a debug build: the test of this part
         private const val STORY = "story" // a debug build: this story, all of it
+        private const val LESSON = "lesson" // a debug build: this lesson
         private const val QUIZ = "quiz" // a debug build: the big quiz, over so many lessons
         private const val WHEEL = "wheel" // a debug build: "next", "back", or "lesson" (Next, three times quickly)
         private const val WAITS = "waits" // a debug build: yes or no, stops at the bells
@@ -74,6 +75,7 @@ class KiriActivity : Activity() {
             KiriPlayer.story(this, n)
         }
         if (BuildConfig.DEBUG) i?.getIntExtra(TEST, -1)?.takeIf { it >= 0 }?.let { KiriPlayer.test(this, it) }
+        if (BuildConfig.DEBUG) i?.getIntExtra(LESSON, -1)?.takeIf { it >= 0 }?.let { KiriPlayer.play(this, it) }
         if (i?.getBooleanExtra(PLAY, false) != true) return
         i.removeExtra(PLAY)
         page.back()

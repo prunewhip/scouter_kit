@@ -755,6 +755,7 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
         private set
     val exam get() = lesson == QUIZZES || lesson in TESTS // nothing but questions
     var fact: String? = null // the true story told in it
+    var hana = false // Hana talks in it: she is on the stage
         private set
     var signOff = -1.0 // where the last line begins
         private set
@@ -873,13 +874,14 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
 
     // ---- lines
 
-    // Every line has quiet after it: half a second after the cat's, longer after Ren's, so the Japanese can sink in.
+    // Every line has quiet after it: half a second after the cat's, longer after the Japanese, so it can sink in.
     private fun speak(who: String, text: String, speed: String = if (who == "ren") KiriBook.FULL else KiriBook.CAT,
                       key: String? = null, show: String? = key, mode: Int = LISTEN) {
         val s = line(who, text, speed)
+        if (who == "hana") hana = true
         snap(SIX)
         cue(who, text, key, show = show, mode = mode)
-        t += put(s, 1f) + if (who == "ren") 0.9 else 0.5
+        t += put(s, 1f) + if (who == "cat") 0.5 else 0.9
     }
 
     private fun cat(text: String, show: String? = null, mode: Int = LISTEN) = speak("cat", text, show = show, mode = mode)
@@ -1296,7 +1298,7 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
                 "fire" -> fires += Fire(t, s.getDouble("level").toFloat())
                 "cat" -> cat(s.getString("text"))
                 "one" -> one(s.getString("what"))
-                "say" -> say(key, speed)
+                "say" -> s.optString("who", "ren").let { if (it == "ren") say(key, speed) else speak(it, phrase(key).ja, speed, key) } // Hana, too
                 "part" -> part(key, i, speed)
                 "piece" -> explain(key, i)
                 "bit" -> bit(key, i)
@@ -1372,11 +1374,11 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
                 var start = min(i, g) // the question's first line; a turn after Ren's chant: the chant
                 while (start > 0 && cues[start - 1].show == show && (cues[start - 1].mode == cues[g].mode || cues[start].who == "snd")) start--
                 val key = show.substringBefore('/')
-                return Ask(show, cues[g].mode, line, start, (max(g - 5, 0) until g).any { cues[it].who == "ren" && cues[it].key == key })
+                return Ask(show, cues[g].mode, line, start, (max(g - 5, 0) until g).any { ja(cues[it].who) && cues[it].key == key })
             }
         }
         val show = (i downTo max(i - 12, 0)).firstNotNullOfOrNull { cues[it].show } ?: return null
-        return Ask(show, TURN, if (c.who == "ren") min(i + 1, end) else i, i, true)
+        return Ask(show, TURN, if (ja(c.who)) min(i + 1, end) else i, i, true)
     }
 
     // How long what is asked lasts on the beat, in seconds; 0: it is asked for in English.
@@ -1390,6 +1392,7 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
         val STORIES = -19..STORY
         const val TEST = -20 // the first part's test; the next one is -21
         val TESTS = -39..TEST
+        fun ja(who: String) = who == "ren" || who == "hana" // the Japanese voices: Ren, and Hana, his friend who talks plain
 
         // Quiet, for the player to speak in; the bell once the microphone hears (live).
         // The bell, and it waits for Next: the music goes on, and the ticks give the rhythm of what is to be said. nth: 0 the
