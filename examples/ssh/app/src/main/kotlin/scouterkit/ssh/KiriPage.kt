@@ -1146,9 +1146,9 @@ class KiriStage(context: Context) : View(context) {
         val beat = if (live) KiriPlayer.position / KiriBook.BEAT else 0.0
         val bounce = if (live) abs(sin(beat * PI)).toFloat() else 0f
         val tall = min(h - 78 * d, w * 0.84f)
-        if (hana) figure(c, pal, w * 0.70f, h, tall * 0.8f * 240f / 270f, tall * 0.8f, bounce * (if (who == "hana") 7f else 3f) * d)
+        if (hana) figure(c, pal, w * 0.62f, h, tall * 0.9f * 240f / 270f, tall * 0.9f, bounce * (if (who == "hana") 7f else 3f) * d)
         figure(c, ren, w * 0.31f, h, tall * 240f / 270f, tall, bounce * (if (who == "ren") 7f else 3f) * d)
-        figure(c, cat, w * 0.80f, foot + 6 * d, tall * 0.46f, tall * 0.46f, bounce * (if (who == "cat") 10f else 4f) * d)
+        figure(c, cat, w * (if (hana) 0.84f else 0.80f), foot + 6 * d, tall * 0.46f, tall * 0.46f, bounce * (if (who == "cat") 10f else 4f) * d)
         fog(c, w, h, 0.90f, 0.035f, 60, -14f, thin)
         c.restore()
         if (live) postInvalidateDelayed(33)
