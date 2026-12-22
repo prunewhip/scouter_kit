@@ -16,6 +16,8 @@ class KiriActivity : Activity() {
         private const val QUIZ = "quiz" // a debug build: the big quiz, over so many lessons
         private const val WHEEL = "wheel" // a debug build: "next", "back", or "lesson" (Next, three times quickly)
         private const val WAITS = "waits" // a debug build: yes or no, stops at the bells
+        private const val FREE = "free" // a debug build: yes or no, hands-free
+        private const val SING = "sing" // a debug build: the sing-along, over so many lessons
         private const val PACE = "pace" // a debug build: slow, easy, normal or fast
         private const val SAY = "say" // a debug build: what its microphone hears from now on: "right", "wrong", "half", "quiz" (does not know the first one, knows half of the next whole phrase), or "" for the real one
     }
@@ -62,6 +64,11 @@ class KiriActivity : Activity() {
             }, 350L * n)
         }
         if (BuildConfig.DEBUG) i?.getStringExtra(WAITS)?.let { KiriState.waits = it == "yes" }
+        if (BuildConfig.DEBUG) i?.getStringExtra(FREE)?.let { KiriState.free = it == "yes" }
+        if (BuildConfig.DEBUG) i?.getIntExtra(SING, 0)?.takeIf { it > 0 }?.let {
+            KiriState.pretend(it)
+            KiriPlayer.play(this, KiriDrive.SINGS)
+        }
         if (BuildConfig.DEBUG) i?.getStringExtra(PACE)?.let {
             KiriState.pace = it
             KiriPlayer.tune()

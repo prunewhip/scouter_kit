@@ -76,6 +76,12 @@ class KiriPage(private val a: Activity) {
     private val nextLabel = word("Skip", 15f, PAPER, SERIF)
     private val repeat by lazy { pill("Repeat last lesson", 0x402A2659, PAPER, EDGE) { KiriPlayer.repeatLesson(a) } }
     private val quiz by lazy { pill("Quiz me", 0x402A2659, PAPER, EDGE) { KiriPlayer.quiz(a) } }
+    private val sing by lazy { pill("♪ Sing-along", LAMP, INK) { KiriPlayer.play(a, KiriDrive.SINGS) } }
+    private val free by lazy { pill("", 0x402A2659, PAPER, EDGE) {
+        KiriState.free = !KiriState.free || !KiriState.waits
+        if (KiriState.free) KiriState.waits = true
+        paint()
+    } }
     // and while it plays, in the same places
     private val lost by lazy { pill("I don't know", 0x402A2659, PAPER, EDGE) { if (KiriPlayer.misheardNow) KiriPlayer.misheard() else KiriPlayer.lost() } }
     private val onward by lazy { pill("Next lesson", 0x402A2659, PAPER, EDGE) { KiriPlayer.nextLesson(a) } }
@@ -264,6 +270,10 @@ class KiriPage(private val a: Activity) {
         row.addView(onward, lp(0, weight = 1f).apply { leftMargin = a.dp(8) })
         column.addView(ears, wide(top = 8))
         column.addView(row, wide(top = 8))
+        val more = LinearLayout(a).apply { orientation = LinearLayout.HORIZONTAL }
+        more.addView(sing, lp(0, weight = 1f))
+        more.addView(free, lp(0, weight = 1.1f).apply { leftMargin = a.dp(8) })
+        column.addView(more, wide(top = 8))
 
         val links = LinearLayout(a).apply { orientation = LinearLayout.HORIZONTAL }
         for ((i, x) in listOf<Pair<String, () -> Unit>>("My lessons" to { words() }, "Stories" to { stories() }, "Progress" to { grades() }, "Sound" to { sound() }).withIndex())
@@ -312,6 +322,7 @@ class KiriPage(private val a: Activity) {
             KiriPlayer.done != null -> ended(KiriPlayer.done!!)
             KiriState.drives == 0 -> Says("Welcome to the inn", "Tap the lantern", small = "Then just listen. I explain everything.")
             KiriState.readyForNew() && KiriBook.ready -> Says("Ready when you are", "Tap the lantern", small = KiriDrive.titleOf(KiriState.new))
+            KiriState.auto == KiriDrive.SINGS -> Says("Ready when you are", "Tap the lantern", small = "A sing-along: all your songs, no questions.")
             KiriState.today -> Says("Done for today, if you like", "Tap for more", small = "A little practice, nothing new. Or pick a button.")
             else -> Says("Ready when you are", "Tap the lantern", small = "A little practice. Nothing new.")
         }
@@ -363,6 +374,7 @@ class KiriPage(private val a: Activity) {
         else Says(head, "+${d.earned} points", small = "${d.asked} ${if (d.asked == 1) "answer" else "answers"}, ${d.average} of 100 on average.")
 
     private fun ended(d: KiriDrive): Says {
+        if (d.lesson == KiriDrive.SINGS) return Says("What a show!", "Tap for more", small = "Every song you know, sung.")
         if (d.results.isEmpty()) return sum(d, if (d.mine.values.any { it }) "Said from memory! Tap for more" else "Done. Tap for more")
         val yes = d.results.values.count { it }
         val no = d.results.filter { !it.value }.keys.map { named(it) }.distinct()
@@ -396,7 +408,8 @@ class KiriPage(private val a: Activity) {
                 else if (KiriPlayer.stars == 0) Says("Here's the answer", romaji, sounds, en)
                 else Says("Good try. Listen", romaji, sounds, if (heard.isEmpty()) en else "I heard: $heard")
             KiriDrive.GRADE -> KiriPlayer.score.let { s ->
-                if (s == null) Says(if (KiriPlayer.hears) "Nothing heard" else "My ears are not here yet", romaji, sounds, en)
+                if (s == null && KiriPlayer.hears) asked("Nothing heard") // the answer stays hidden
+                else if (s == null) Says("My ears are not here yet", romaji, sounds, en)
                 else Says("${"★".repeat(KiriPlayer.stars)}${"☆".repeat(3 - KiriPlayer.stars)}  ${s.sum} of 100", "+${KiriPlayer.won} points", romaji,
                     "Close ${s.close} of ${KiriSounds.CLOSE}, rhythm ${s.beat} of ${KiriSounds.RHYTHM}, quick ${s.quick} of ${KiriSounds.QUICK}")
             }
@@ -417,11 +430,12 @@ class KiriPage(private val a: Activity) {
         val c = if (on) KiriPlayer.cue else null
         stage.who = c?.who ?: ""
         stage.hana = on && (show ?: d)?.hana == true
+        val songs = show?.lesson == KiriDrive.SINGS
         say(goLabel, if (on) "Pause" else if (d == null) "Start" else "Keep going")
         val redo = KiriState.redo()
-        say(backLabel, if (d != null) "Say it again" else if (redo != null) "Lesson ${redo + 1} again" else "Last lesson")
+        say(backLabel, if (songs) "Song again" else if (d != null) "Say it again" else if (redo != null) "Lesson ${redo + 1} again" else "Last lesson")
         say(repeat, if (redo != null) "Redo lesson ${redo + 1}" else "Repeat last lesson")
-        say(nextLabel, if (d == null) "New lesson" else if (KiriPlayer.listening) "Done" else if (KiriPlayer.hears) "Say it" else "Skip")
+        say(nextLabel, if (songs) "Next song" else if (d == null) "New lesson" else if (KiriPlayer.listening) "Done" else if (KiriPlayer.hears) "Say it" else "Skip")
         val met = KiriState.lastLesson >= 0
         val v = if (met && !on) View.VISIBLE else View.GONE
         if (repeat.visibility != v) repeat.visibility = v
@@ -432,6 +446,11 @@ class KiriPage(private val a: Activity) {
         if (lost.visibility != x) lost.visibility = x
         val o = if (on) View.VISIBLE else View.GONE
         if (onward.visibility != o) onward.visibility = o
+        val s1 = if (!on && KiriState.singable) View.VISIBLE else View.GONE
+        if (sing.visibility != s1) sing.visibility = s1
+        val f1 = if (!on && KiriEar.ready(a) && KiriPlayer.mayHear(a)) View.VISIBLE else View.GONE
+        if (free.visibility != f1) free.visibility = f1
+        say(free, if (KiriState.free && KiriState.waits) "Hands-free: on" else "Hands-free: off")
         say(pace, "Speed: ${PACES.firstOrNull { it.first == KiriState.pace }?.second ?: "Easy"}")
         val lacks = when {
             KiriEar.fetching -> "Getting my ears, ${KiriEar.percent}%"
@@ -498,6 +517,8 @@ class KiriPage(private val a: Activity) {
         val steps = listOf("Tap the lantern" to "One small phrase. A few minutes, then it stops.", "Just listen" to "The cat explains a bit, Ren chants it on the beat. Too fast? Tap Speed.",
             "Hear the bell? Your turn" to "It waits for you, as long as you like. The ticks are the rhythm.", "Press Next, then say it" to "The forward button on your steering wheel. Not right yet? You hear that part again, and try again. Press it twice to skip.",
             "Missed it? Press Back" to "You hear it again. After a lesson, Back repeats it and Next starts a new one.",
+            "Hands-free" to "Turn it on here before you drive, and at the bell you just say it. No button. Nothing heard? It waits for Next, as always.",
+            "Sing-along" to "All your songs, back to back, no questions. Next and Back go from song to song.",
             "Don't know it?" to "Say: I don't know. You hear the answer, and on it goes. It comes back another time. A close guess counts.",
             "Next lesson, now" to "Press Next three times, quickly.",
             "Quizzes and tests" to "Four questions after each lesson, a test after each part. Quiz me asks about everything. Your grades are in Progress.",
@@ -814,7 +835,14 @@ class KiriPage(private val a: Activity) {
         }, 15f, SOFT, Ui.REGULAR, false), wide(top = 6))
         if (!KiriEar.ready(a) || !KiriPlayer.mayHear(a)) addView(pill(if (KiriEar.ready(a)) "Allow the microphone" else if (KiriEar.fetching) "Downloading" else "Download now", RED, PAPER) { hear() }, wrap().apply { topMargin = a.dp(10) })
         section("When the bell rings", 24)
-        choice("Wait for me", "Until you press Next", KiriState.waits) { KiriState.waits = true }
+        choice("Press, then say it", "It waits for Next", KiriState.waits && !KiriState.free) {
+            KiriState.waits = true
+            KiriState.free = false
+        }
+        choice("Hands-free", "Just say it, no button", KiriState.waits && KiriState.free) {
+            KiriState.waits = true
+            KiriState.free = true
+        }
         choice("Keep playing", "It never waits", !KiriState.waits) { KiriState.waits = false }
         section("Music under the voices", 24)
         for ((id, name, about) in BEDS) choice(name, about, id == KiriState.music) {
