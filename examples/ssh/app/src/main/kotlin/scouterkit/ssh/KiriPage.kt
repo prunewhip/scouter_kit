@@ -271,8 +271,8 @@ class KiriPage(private val a: Activity) {
         column.addView(ears, wide(top = 8))
         column.addView(row, wide(top = 8))
         val more = LinearLayout(a).apply { orientation = LinearLayout.HORIZONTAL }
-        more.addView(sing, lp(0, weight = 1f))
-        more.addView(free, lp(0, weight = 1.1f).apply { leftMargin = a.dp(8) })
+        more.addView(sing, lp(0, weight = 1f).apply { rightMargin = a.dp(8) })
+        more.addView(free, lp(0, weight = 1.1f))
         column.addView(more, wide(top = 8))
 
         val links = LinearLayout(a).apply { orientation = LinearLayout.HORIZONTAL }
@@ -446,11 +446,11 @@ class KiriPage(private val a: Activity) {
         if (lost.visibility != x) lost.visibility = x
         val o = if (on) View.VISIBLE else View.GONE
         if (onward.visibility != o) onward.visibility = o
+        say(free, if (KiriState.free && KiriState.waits) "Hands-free: on" else "Hands-free: off") // before it is hidden: a text shows it
         val s1 = if (!on && KiriState.singable) View.VISIBLE else View.GONE
         if (sing.visibility != s1) sing.visibility = s1
         val f1 = if (!on && KiriEar.ready(a) && KiriPlayer.mayHear(a)) View.VISIBLE else View.GONE
         if (free.visibility != f1) free.visibility = f1
-        say(free, if (KiriState.free && KiriState.waits) "Hands-free: on" else "Hands-free: off")
         say(pace, "Speed: ${PACES.firstOrNull { it.first == KiriState.pace }?.second ?: "Easy"}")
         val lacks = when {
             KiriEar.fetching -> "Getting my ears, ${KiriEar.percent}%"

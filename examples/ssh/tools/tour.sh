@@ -176,7 +176,8 @@ adb shell input keyevent KEYCODE_MEDIA_PAUSE
 if [ -n "${KIRI_EAR:-}" ]; then
   adb shell am start -W -n "$KIRI" --es say right --es waits yes --es free yes --es pace fast --ei lesson 0 > /dev/null
   until_log "hands-free for wait/0" 120 && shot 16-kiri-n-free 2
-  until_log "done with wait/0 after 1.*" 200
+  # the first answer was judged once the bell after it opens the ear too
+  for _ in $(seq 240); do [ "$(adb logcat -d -s scouter | grep -c "kiri: hands-free for")" -ge 2 ] && echo "hands-free: on to the next bell" && break; sleep 1; done
   adb shell am start -W -n "$KIRI" --es free no > /dev/null
   adb shell input keyevent KEYCODE_MEDIA_PAUSE
 fi
@@ -206,12 +207,15 @@ if grep -A 2 "FATAL EXCEPTION" "$OUT/logcat.txt" | grep -q "Process: $PKG" || gr
 fi
 # The grades: the wrong line twice (one more try, then on), then the right one.
 if [ -n "${KIRI_EAR:-}" ]; then
-  for want in "the buttons can be heard" "waits for wait/0 (2)" "listens for wait/0, time 1" "listens for wait/0, time 2" "said wait/0 .*not yet, try 1" "tells wait/0 (told), +0" "said wait .*close, try 1" "done with wait after 2" "on to lesson 2, from the middle of 1" "on to lesson 3, from the middle of 2" "gives up, try 1" "(given), +0" "wait/0 is tricky: 2 more" "on the tune" "drive 1 finished" "the pace is 1.35" "the quiz: knows [34] of 4" "the quiz: knows [0-9] of [0-9]" "Test 1: The front desk\", .* 0 missing" "Lesson 18: Wait a sec\", .* 0 missing" "suggests lesson 1 again" "Story: The cat and the fish\", .* 0 missing" "done with [a-z]* after 1.*" "finished: Story" "Sing-along: all your songs\", .* 0 missing" "song [2-9] of" "hands-free for wait/0" "the car shows: .*Press Next, then say it" "the pace is 0.9"; do
+  for want in "the buttons can be heard" "waits for wait/0 (2)" "listens for wait/0, time 1" "listens for wait/0, time 2" "said wait/0 .*not yet, try 1" "tells wait/0 (told), +0" "said wait .*close, try 1" "done with wait after 2" "on to lesson 2, from the middle of 1" "on to lesson 3, from the middle of 2" "gives up, try 1" "(given), +0" "wait/0 is tricky: 2 more" "drive 1 finished" "the pace is 1.35" "the quiz: knows [34] of 4" "the quiz: knows [0-9] of [0-9]" "Test 1: The front desk\", .* 0 missing" "Lesson 18: Wait a sec\", .* 0 missing" "suggests lesson 1 again" "Story: The cat and the fish\", .* 0 missing" "done with [a-z]* after 1.*" "finished: Story" "Sing-along: all your songs\", .* 0 missing" "song [2-9] of" "hands-free for wait/0" "the car shows: .*Press Next, then say it" "the pace is 0.9"; do
     grep -q "kiri: .*$want" "$OUT/vox.txt" || { echo "Radio Kiri: not in the log: $want"; grep "kiri: " "$OUT/vox.txt"; exit 4; }
   done
   # Heard while still being sung: only when the emulator's ear keeps up (it can be a hundred times slower than the phone's).
   # A half answer's points: only when the emulator hears the fake answer as half of it (it sometimes hears all of it).
   grep -q "kiri: .*(half), +" "$OUT/vox.txt" || echo "Radio Kiri, a warning only: no half answer was heard this time"
+  # The rhythm is judged on a whole phrase only: the emulator sometimes cuts every fake one short (the kiri-sounds job checks the sum itself).
+  grep -q "kiri: .*on the tune" "$OUT/vox.txt" || echo "Radio Kiri, a warning only: no whole phrase was heard, so no rhythm was judged"
+  [ "$(grep -c "kiri: hands-free for" "$OUT/vox.txt")" -ge 2 ] || { echo "Radio Kiri: hands-free did not come to a second bell"; exit 4; }
   grep -q "kiri: so far wait" "$OUT/vox.txt" || echo "Radio Kiri, a warning only: the ear did not keep up while it was sung ($(grep -m1 -o "[0-9]* ms of speech read in [0-9]* ms" "$OUT/vox.txt"))"
 fi
 echo "tour: $(ls "$OUT"/*.png | wc -l) screens, no crash"

@@ -1697,6 +1697,7 @@ object KiriPlayer {
         val c = cue ?: return name to "Radio Kiri"
         val a = asking.takeIf { d.host != null }
         val show = (if (a != null && c.mode != KiriDrive.FIX) (aim ?: a.piece)?.let { "${a.key}/$it" } ?: a.key else c.show)
+            ?: if (c.mode == KiriDrive.LISTEN) d.cueAt(position).let { i -> (i downTo max(i - 6, 0)).firstNotNullOfOrNull { d.cues[it].show } } else null // it stays up while the cat talks about it
         val p = KiriBook.phrases[show?.substringBefore('/').orEmpty()]
         val part = show?.substringAfter('/', "")?.toIntOrNull()?.let { p?.parts?.getOrNull(it) }
         val sounds = part?.read ?: p?.read.orEmpty()
