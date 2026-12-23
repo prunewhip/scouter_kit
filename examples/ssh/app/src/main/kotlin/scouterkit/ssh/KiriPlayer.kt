@@ -926,11 +926,14 @@ object KiriPlayer {
     private fun missed(h: KiriDrive, a: KiriDrive.Ask, there: List<Float>, lost: Boolean) {
         val p = KiriBook.phrases.getValue(a.key)
         val one = aim
+        // a piece that only holds the phrase together (a polite ending) is never asked for by itself
+        fun quiet(i: Int) = p.chunk(i) in p.quiet || i in p.quiet
         val ids = when {
+            a.piece?.let { quiet(it) } == true || a.piece == null && a.mode != KiriDrive.MEAN && one != null && quiet(one) -> emptyList()
             a.mode == KiriDrive.MEAN || a.piece != null -> listOf(named(a))
             one != null -> listOf(KiriBook.named(a.key, one))
             else -> p.chunks.filterIndexed { n, _ -> there.getOrElse(n) { 0f } < KiriSounds.PART }.takeIf { it.isNotEmpty() && it.size < p.chunks.size }
-                ?.map { KiriBook.named(a.key, it) } ?: listOf(a.key)
+                ?.filter { it !in p.quiet }?.map { KiriBook.named(a.key, it) }?.ifEmpty { null } ?: listOf(a.key)
         }
         for (id in ids) {
             val left = KiriState.missed(id, lost)
@@ -941,21 +944,19 @@ object KiriPlayer {
         }
     }
 
-    // A new part is about to begin, or the drive to end: here something comes back that went wrong a while ago, or on
-    // another day (a practice drive has those in it anyway: only at its end). False: nothing does.
+    // A new part is about to begin, or the drive to end: here something comes back that went wrong a while ago in this
+    // drive. What went wrong on another day waits for the end: in the middle of a lesson it would only be a question out
+    // of nowhere. And a lesson never asks for what a later one teaches. False: nothing comes back.
     private fun comeback(h: KiriDrive, at: Double, end: Boolean): Boolean {
         val c = app ?: return false
         if (h.exam || h.lesson == KiriDrive.SINGS || !end && h.quizAt > 0 && at > h.quizAt - 1 || h.deaf || ear == null || !KiriState.waits || !mayHear(c)) return false
         val line = h.cues.indexOfFirst { it.at >= at - 0.01 }.takeIf { it >= 0 } ?: return false
         val now = h.pending.entries.firstOrNull { (end || at - it.value > 40) && (h.brought[it.key] ?: 0) < 1 }?.key
-        val id = now ?: (if (h.olds < 2 && (end || h.lesson >= 0 && at - h.oldAt > 60)) KiriState.tricky().firstOrNull { it.id !in h.brought && it.id !in h.caught && it.id !in h.slipped }?.id else null)
+        val id = now ?: (if (h.olds < 2 && end) KiriState.tricky(h.lesson).firstOrNull { it.id !in h.brought && it.id !in h.caught && it.id !in h.slipped }?.id else null)
             ?: return false
         h.pending.remove(id)
         h.brought[id] = (h.brought[id] ?: 0) + 1
-        if (now == null) {
-            h.olds++
-            h.oldAt = at
-        }
+        if (now == null) h.olds++
         fresh()
         coming = id
         asking = KiriDrive.Ask(id.trimEnd('?'), if (id.endsWith("?")) KiriDrive.MEAN else KiriDrive.HOW, line, line, false)

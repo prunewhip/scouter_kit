@@ -99,12 +99,22 @@ adb shell am start -W -n "$KIRI" --es say "''" --es waits no > /dev/null
 done
 until_log "drive 1 finished" 90
 shot 16-kiri-e-the-end 4
-for i in 16 43 66 89; do
-  tap $i 94
-  shot "16-kiri-f-sheet-$i" 3
-  adb shell input keyevent KEYCODE_BACK
-  sleep 1
+# The whole list and the menu, by their buttons; the other sheets by name; the arrows go from lesson to lesson.
+unstick; tap 27 94
+shot 16-kiri-f-lessons 3
+adb shell input keyevent KEYCODE_BACK
+sleep 1
+unstick; tap 88 8
+shot 16-kiri-f-menu 3
+adb shell input keyevent KEYCODE_BACK
+for s in words sound how; do
+  adb shell am start -W -n "$KIRI" --es sheet $s > /dev/null
+  shot "16-kiri-f-sheet-$s" 3
 done
+adb shell am start -W -n "$KIRI" --es sheet "''" > /dev/null
+sleep 1
+for _ in 1 2 3; do tap 84 82; done
+shot 16-kiri-f-arrows 1
 adb shell input keyevent KEYCODE_MEDIA_PREVIOUS
 shot 16-kiri-g-again 12
 # Next, three times quickly: the next lesson, from the middle of this one; and once more.
@@ -135,7 +145,7 @@ tap 12 8
 shot 16-kiri-j-points 3
 adb shell input keyevent KEYCODE_BACK
 sleep 1
-tap 18 94
+adb shell am start -W -n "$KIRI" --es sheet lessons > /dev/null
 shot 16-kiri-j-lessons 3
 scroll
 shot 16-kiri-j-lessons-b 1
@@ -149,13 +159,13 @@ fi
 adb shell am start -W -n "$KIRI" --ei test 0 > /dev/null
 shot 16-kiri-l-test 12
 adb shell input keyevent KEYCODE_MEDIA_PAUSE
-unstick; tap 66 94
+adb shell am start -W -n "$KIRI" --es sheet progress > /dev/null
 shot 16-kiri-l-grades 3
 scroll
 shot 16-kiri-l-grades-b 1
 adb shell input keyevent KEYCODE_BACK
 sleep 1
-unstick; tap 43 94
+adb shell am start -W -n "$KIRI" --es sheet stories > /dev/null
 shot 16-kiri-k-stories 3
 scroll
 shot 16-kiri-k-stories-b 1

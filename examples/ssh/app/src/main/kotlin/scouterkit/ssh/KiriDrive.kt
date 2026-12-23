@@ -48,13 +48,14 @@ object KiriBook {
     // join: the pieces that are learned as one; what they make follows after the pieces in parts.
     class Phrase(val key: String, val ja: String, val romaji: String, val en: String, val beats: List<Int>, val parts: List<Part>, val join: List<List<Int>>,
                  val sits: List<Pair<String, String>>, val ask: String, val remind: String, val note: String, val over: String?, val means: List<List<String>>,
-                 val tune: List<Int>, val curve: FloatArray, val whole: List<String>, val who: String = "ren") { // who: whose voice says it (Hana: the plain ones)
+                 val tune: List<Int>, val curve: FloatArray, val whole: List<String>, val who: String = "ren", val quiet: List<Int> = emptyList()) { // who: whose voice says it (Hana: the plain ones). quiet: pieces that only hold it together (a polite ending): explained, never asked for alone
         fun words(i: Int?) = (if (i == null) null else means.getOrNull(i)) ?: whole // what counts as the meaning
         val all = (means.flatten() + whole).distinct().filter { it.trim().length > 2 && it !in VAGUE } // and this much is close
         val cut = parts.size - join.size // so many pieces there are
         val pieces = parts.take(cut)
         fun chunk(i: Int) = join.indexOfFirst { i in it }.let { if (it < 0) i else cut + it } // what a piece belongs to
         val chunks = pieces.indices.map { chunk(it) }.distinct() // what is learned and asked for as one
+        val askable = chunks.filter { it !in quiet }.ifEmpty { chunks }
         fun bits(i: Int?) = if (i == null) pieces.indices.toList() else if (i >= cut) join[i - cut] else listOf(i) // what it is made of
 
         // Each syllable of it, or of a piece as it goes in the whole: how long, in sixteenths, and its note. One note for
@@ -180,7 +181,7 @@ object KiriBook {
                 p.optJSONArray("join")?.rows { ints() } ?: emptyList(),
                 p.getJSONArray("sits").rows { getString(0) to getString(1) }, p.getString("ask"), p.getString("remind"),
                 p.getString("note"), p.optString("over").ifEmpty { null }, p.getJSONArray("means").rows { strings() },
-                p.getJSONArray("tune").ints(), p.getJSONArray("curve").let { a -> FloatArray(a.length()) { a.getDouble(it).toFloat() } }, p.getJSONArray("whole").strings(), p.optString("who", "ren"))
+                p.getJSONArray("tune").ints(), p.getJSONArray("curve").let { a -> FloatArray(a.length()) { a.getDouble(it).toFloat() } }, p.getJSONArray("whole").strings(), p.optString("who", "ren"), p.optJSONArray("quiet")?.ints() ?: emptyList())
         }
         capsules = b.getJSONArray("capsules").rows { Capsule(getString(0), getInt(1), getString(2), getString(3)) }
         say = b.getJSONObject("say").map { getJSONArray(it).strings() }
@@ -313,9 +314,6 @@ object KiriState {
     fun knows(lesson: Int) = KiriBook.lessons.getOrNull(lesson)?.key in done
 
     @Synchronized
-    fun left(lesson: Int) = KiriBook.lessons.getOrNull(lesson)?.key in skipped
-
-    @Synchronized
     fun skip(lesson: Int) {
         if (lesson in KiriDrive.TESTS) KiriBook.units.indices.firstOrNull { KiriDrive.TEST - it == lesson }?.let { if (unit(it) !in strings("tested")) list("tested").put(unit(it)) }
         val k = KiriBook.lessons.getOrNull(lesson)?.key ?: return
@@ -325,9 +323,9 @@ object KiriState {
         save()
     }
 
-    // The phrases to practice and to ask for: of the lessons played, and of those left out but heard. Never none.
+    // The phrases to practice and to ask for: of the lessons played to their end, never of one that was left. Never none.
     @Synchronized
-    fun met(): List<String> = KiriBook.lessons.map { it.key }.filter { it in done || it in skipped && (phrase(it)?.times ?: 0) > 0 }.ifEmpty { listOf(KiriBook.lessons[0].key) }
+    fun met(): List<String> = KiriBook.lessons.map { it.key }.filter { it in done }.ifEmpty { listOf(KiriBook.lessons[0].key) }
 
     val light: Int
         @Synchronized get() = j.optInt("light") // the points
@@ -622,7 +620,21 @@ object KiriState {
 
     @Synchronized
     fun tricky(): List<Tricky> = obj(j, "tricky").let { t -> t.keys().asSequence().map { k -> t.getJSONObject(k).let { Tricky(k, it.optInt("left"), it.optInt("miss"), it.optInt("lost")) } } }
-        .filter { it.left > 0 }.sortedWith(compareByDescending<Tricky> { it.left }.thenByDescending { it.miss }).toList()
+        .filter { it.left > 0 && !quiet(it.id) }.sortedWith(compareByDescending<Tricky> { it.left }.thenByDescending { it.miss }).toList()
+
+    private fun quiet(id: String) = id.trimEnd('?').substringAfter('/', "").toIntOrNull()?.let { it in KiriBook.phrases[id.substringBefore('/')]?.quiet.orEmpty() } == true
+
+    // What of it may come back in that drive: only of lessons played to their end; and in a lesson only what an earlier
+    // one has taught, so that nothing in it is new but its own phrase.
+    @Synchronized
+    fun tricky(lesson: Int): List<Tricky> = tricky().filter { x ->
+        val of = KiriBook.lessons.indexOfFirst { it.key == x.id.trimEnd('?').substringBefore('/') }
+        knows(of) && (lesson < 0 || of < lesson)
+    }
+
+    // The pieces those lessons have explained, as they are written.
+    @Synchronized
+    fun told(): Set<String> = KiriBook.lessons.filter { it.key in done }.flatMap { l -> KiriBook.phrases[l.key]?.parts.orEmpty().map { it.ja } }.toSet()
 
     @Synchronized
     fun left(id: String): Int = obj(j, "tricky").optJSONObject(id)?.optInt("left") ?: 0
@@ -754,7 +766,6 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
     val caught = HashSet<String>() // what was right at the first try: it counts once
     val brought = HashMap<String, Int>() // asked again, so often
     @Volatile var olds = 0 // from other drives, so many
-    @Volatile var oldAt = 0.0
     val mine = LinkedHashMap<String, Boolean>() // each phrase asked for: was it said from memory?
     @Volatile var deaf = false // the microphone gave nothing
     val results = LinkedHashMap<String, Boolean>() // the big quiz: each question answered, by its name in the tricky list, and whether it counted
@@ -779,6 +790,7 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
     private var run = 0
     private val sits = HashMap<String, ArrayDeque<Pair<String, String>>>()
     private val hard = HashSet<String>()
+    private var recapped = false // something from before was explained: said once
     private val known: List<String>
 
     init {
@@ -796,7 +808,7 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
     }
 
     private fun knownNow(): List<String> {
-        val met = KiriState.met().let { m -> if (lesson < 0) m else m - book.lessons[lesson].key }
+        val met = if (lesson < 0) KiriState.met() else KiriState.played.map { book.lessons[it].key } - book.lessons[lesson].key // picked from the list, it may be the first one ever
         val inside = met.mapNotNull { book.phrases.getValue(it).over }
         return met.filter { it !in inside }
     }
@@ -980,6 +992,16 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
         yourTurn(show, 4, SLOWLY)
     }
 
+    // A piece from an earlier lesson: only when that one was not played (this one was picked from the list), or when it goes
+    // a little differently here. Nothing is ever asked that was not told.
+    private fun recap(key: String, i: Int) {
+        if (piece(key, i).ja in KiriState.told()) return
+        scene("walk")
+        if (!recapped) one("recap", "$key/$i")
+        recapped = true
+        bit(key, i)
+    }
+
     // Its bits put together: slowly, then faster; then it is your turn.
     private fun join(key: String, i: Int) {
         val show = "$key/$i"
@@ -1016,9 +1038,9 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
 
     // One piece: the one that went wrong when it was said, once; else any.
     private fun ask(key: String) {
-        val weak = KiriState.weak(key, phrase(key).chunks)?.takeIf { hard.add("$key/$it") }
-        val lost = phrase(key).chunks.firstOrNull { KiriState.left(KiriBook.named(key, it) + "?") > 0 && hard.add("$key/$it?") } // what it means
-        val i = weak ?: lost ?: pick(phrase(key).chunks)
+        val weak = KiriState.weak(key, phrase(key).askable)?.takeIf { hard.add("$key/$it") }
+        val lost = phrase(key).askable.firstOrNull { KiriState.left(KiriBook.named(key, it) + "?") > 0 && hard.add("$key/$it?") } // what it means
+        val i = weak ?: lost ?: pick(phrase(key).askable)
         if (weak == null && (lost != null || rng.nextBoolean())) mean(key, i) else how(key, i)
     }
 
@@ -1027,6 +1049,11 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
         val left = sits.getOrPut(key) { ArrayDeque() }
         if (left.isEmpty()) left.addAll(phrase(key).sits.shuffled(rng))
         val (what, joke) = left.removeFirst()
+        one("picture", key, QUIZ) // a new scene: nobody should wonder whether it was missed before
+        act(key, what, joke)
+    }
+
+    private fun act(key: String, what: String, joke: String) {
         cat(what, key, QUIZ)
         prompt(key, QUIZ)
         yourTurn(key, room(key), QUIZ)
@@ -1059,7 +1086,9 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
     // ---- the stories: one line a lesson, and each time the story so far
 
     // Each line in Japanese, a moment to see it, then what it was; then one of the older ones is asked.
-    private fun tale(keys: List<String>) {
+    private fun tale(all: List<String>) {
+        val keys = upToHere(all)
+        if (keys.size < 2) return
         one("tale")
         for (k in keys) {
             say(k, KiriBook.EVEN)
@@ -1069,9 +1098,12 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
         happened((keys.dropLast(1).ifEmpty { keys }).shuffled(rng)[0])
     }
 
-    // What did it say? Guessing is the point: the answer comes right after.
+    // The lines of a story that were taught: those of the lessons played, and the one of this lesson.
+    private fun upToHere(keys: List<String>) = KiriState.met().let { met -> keys.filter { it in met || lesson >= 0 && it == book.lessons[lesson].key } }
+
+    // A whole line: what does it mean? Asked in the same words as everything else.
     private fun happened(key: String) {
-        one("happened", key, MEAN)
+        one("what", key, MEAN)
         say(key, KiriBook.EVEN, MEAN)
         yourTurn(key, 6, MEAN)
         cat(phrase(key).en, key)
@@ -1169,7 +1201,7 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
         // what is tricky first; a test of a short part also asks for some of the others
         fun List<String>.tricky() = shuffled(rng).sortedByDescending { KiriState.trouble(phrase(it)) }
         val keys = (of.tricky() + if (intro == "test" && of.size < 5) (KiriState.met() - of.toSet()).tricky().take(5 - of.size) else emptyList()).take(7)
-        val words = keys.flatMap { k -> phrase(k).chunks.map { k to it } }.shuffled(rng).sortedByDescending { (k, i) ->
+        val words = keys.flatMap { k -> phrase(k).askable.map { k to it } }.shuffled(rng).sortedByDescending { (k, i) ->
             KiriState.left(KiriBook.named(k, i)) + KiriState.left(KiriBook.named(k, i) + "?") }.distinctBy { (k, i) -> piece(k, i).ja }.take(3)
         val lines = book.stories.flatMap { it.keys }
         val ask = (keys.map { it to null } + words).shuffled(rng)
@@ -1183,10 +1215,7 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
             if (i != null) {
                 one("word", mode = FOUND)
                 if (rng.nextBoolean()) mean(key, i) else how(key, i)
-            } else if (key in lines && rng.nextBoolean()) happened(key) else {
-                one("picture", mode = FOUND)
-                sit(key)
-            }
+            } else if (key in lines && rng.nextBoolean()) happened(key) else sit(key)
         }
         end() // what it found is said there
     }
@@ -1197,19 +1226,23 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
         if (n == of - 1) one("last_question", mode = FOUND) else cat(book.questions[min(n, book.questions.size - 1)], mode = FOUND)
     }
 
-    // After a lesson: what its phrase means, a word of it each way, and a situation, in any order.
-    private fun quiz(key: String) {
+    // After a lesson, and only from it, the easy ones first: what its phrase means, what a word of it means, a word said,
+    // and the phrase said where its story needs it (what: that line of the story, joke: how it went on).
+    private fun quiz(key: String, what: String, joke: String) {
         scene("sneak")
         quizAt = t
         one("lesson_quiz", mode = FOUND)
-        val words = phrase(key).chunks.shuffled(rng)
-        for ((n, what) in (0..3).shuffled(rng).withIndex()) {
+        val words = phrase(key).askable.shuffled(rng)
+        for (n in 0..3) {
             question(n, 4)
-            when (what) {
+            when (n) {
                 0 -> happened(key)
                 1 -> mean(key, words[0])
                 2 -> how(key, words.last())
-                else -> sit(key)
+                else -> if (what.isEmpty()) sit(key) else {
+                    one("remember", key, QUIZ)
+                    act(key, what, joke)
+                }
             }
         }
     }
@@ -1345,8 +1378,11 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
     // ---- a lesson, step by step
 
     private fun play(steps: JSONArray) {
+        var leave = false // the rules of the first lesson: only until it was played once
         for (n in 0 until steps.length()) {
             val s = steps.getJSONObject(n)
+            if (s.getString("op") == "first") leave = s.getBoolean("on") && KiriState.knows(lesson)
+            if (leave || s.getString("op") == "first") continue
             val key = s.optString("key")
             val i = s.optInt("i")
             val speed = s.optDouble("speed", KiriBook.FULL.toDouble()).toString()
@@ -1359,6 +1395,7 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
                 "part" -> part(key, i, speed)
                 "piece" -> explain(key, i)
                 "bit" -> bit(key, i)
+                "known" -> recap(key, i)
                 "join" -> join(key, i)
                 "mean" -> mean(key, i)
                 "how" -> how(key, i)
@@ -1373,9 +1410,9 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
                 "bell" -> yourTurn(null, 2, text = BELL)
                 "along" -> along(key, s.optJSONArray("fire")?.let { f -> List(f.length()) { f.getDouble(it) } })
                 "song" -> song(key)
-                "quiz" -> quiz(key)
+                "quiz" -> quiz(key, s.optString("scene"), s.optString("after"))
                 "tale" -> tale(s.getJSONArray("keys").let { a -> List(a.length()) { a.getString(it) } })
-                "ballad" -> ballad(s.getJSONArray("keys").let { a -> List(a.length()) { a.getString(it) } })
+                "ballad" -> upToHere(s.getJSONArray("keys").let { a -> List(a.length()) { a.getString(it) } }).let { if (it.size > 1) ballad(it) }
                 "lantern" -> lantern(s.getString("text"))
                 "warm" -> if (known.isNotEmpty()) {
                     one("warm")

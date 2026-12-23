@@ -14,6 +14,7 @@ class KiriActivity : Activity() {
         private const val STORY = "story" // a debug build: this story, all of it
         private const val LESSON = "lesson" // a debug build: this lesson
         private const val QUIZ = "quiz" // a debug build: the big quiz, over so many lessons
+        private const val SHEET = "sheet" // a debug build: opens this sheet of the page (KiriPage.sheet), or closes it: ""
         private const val WHEEL = "wheel" // a debug build: "next", "back", or "lesson" (Next, three times quickly)
         private const val WAITS = "waits" // a debug build: yes or no, stops at the bells
         private const val FREE = "free" // a debug build: yes or no, hands-free
@@ -63,6 +64,7 @@ class KiriActivity : Activity() {
                 for (way in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) audio.dispatchMediaKeyEvent(KeyEvent(way, code))
             }, 350L * n)
         }
+        if (BuildConfig.DEBUG) i?.getStringExtra(SHEET)?.let { if (it.isEmpty()) page.back() else page.sheet(it) }
         if (BuildConfig.DEBUG) i?.getStringExtra(WAITS)?.let { KiriState.waits = it == "yes" }
         if (BuildConfig.DEBUG) i?.getStringExtra(FREE)?.let { KiriState.free = it == "yes" }
         if (BuildConfig.DEBUG) i?.getIntExtra(SING, 0)?.takeIf { it > 0 }?.let {
