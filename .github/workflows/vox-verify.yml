@@ -116,10 +116,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: # the app's own model also as Vox heard up to 1.53, in two parts; voice control's live one (streaming) on fewer
+        # The app's own model also as Vox heard up to 1.53, in two parts; voice control's live one (streaming: 12 s of work for a
+        # second of sound here) on six clips.
+        include:
           - { model: parakeet-v2-app, part: "1", args: "--modes direct,listen,before --part --sets clean,other,ami" }
           - { model: parakeet-v2-app, part: "2", args: "--modes direct,listen,before --part --sets soft,faint,mixed,talk" }
-          - { model: parakeet-live, part: "1", args: "--modes direct --n 40 --sets clean,other,soft" }
+          - { model: parakeet-live, part: "1", args: "--modes direct --n 6 --sets clean,soft" }
           - { model: parakeet-unified, part: "1", args: "--modes direct,listen" }
           - { model: parakeet-ultra, part: "1", args: "--modes direct,listen" }
           - { model: parakeet-v3, part: "1", args: "--modes direct,listen" }
