@@ -37,7 +37,7 @@ private fun talks(f: File): List<Talk> {
             lines += Said(id, t, t + 4000, who, if (who == ME) "You" else who, text)
         }
         out += Talk(name, lines, rows.filter { it.take(2) in setOf("+ ", "- ", "~ ") },
-            listOf("=", "%").map { mark -> rows.filter { it.startsWith(mark) }.joinToString("\n") { it.drop(2) } }.filter { it.isNotEmpty() })
+            listOf("=", "%", "&").map { mark -> rows.filter { it.startsWith(mark) }.joinToString("\n") { it.drop(2) } }.filter { it.isNotEmpty() })
     }
     return out
 }
@@ -103,6 +103,21 @@ private fun rules(file: File) {
         .filter { it.kind == "decision" }.map { it.text }, emptyList<String>())
     same("a day nobody said goes", MemoryNotes.read(by.getValue("kitchen").answers[1], by.getValue("kitchen").lines, ME)!!.items
         .first { "calendar" in it.text }.let { it.text to it.due }, "I'll put the concert on my calendar" to 0L)
+
+    // Another real answer to each of these: only the right one's promise, the times that were said, nothing of the form.
+    fun kept(talk: String) = by.getValue(talk).let { MemoryNotes.read(it.answers.last(), it.lines, ME)!! }
+    same("\"You will call Leo\" is Sam's promise", kept("kitchen").items.filter { "leo" in it.text.lowercase() }.map { it.kind + " " + it.who }, listOf("promise Sam"))
+    same("when it was said is no deadline", kept("kitchen").items.first { "calendar" in it.text }.text, "Put the concert on your calendar")
+    same("\"please call us\" is asked of the user", kept("clinic call").items.filter { it.kind == "promise" }.map { it.who }, listOf(ME))
+    same("\"the fact 3:\" is left out", kept("ride").items.map { it.text }, listOf("Alicia's airport is terminal four",
+        "Voice 9 is flying to Denver to see her sister", "The sister just had a baby boy named Theo",
+        "There is construction by the bridge causing some Saturday traffic"))
+    same("the user is you", kept("ride").gist.startsWith("You confirmed"), true)
+    val clock = listOf("Dinner is at half past six, or a quarter to eight.", "The train leaves at 9:40, the bus at noon.", "Okay, seven twenty five then.")
+        .mapIndexed { i, s -> Said(i + 1L, at("2026-12-24", 10, i), at("2026-12-24", 10, i) + 4000, "Sam", "Sam", s) }
+    same("times said", MemoryNotes.read("TITLE: Times\nFACTS:\n- Dinner is at 6:30 PM #1\n- Dinner may be at 7:45 PM #1\n- The bus leaves at 12:00 #2\n" +
+        "- The train leaves at 9:50 #2\n- Then 7:25 PM #3", clock, ME)!!.items.map { it.text }, listOf("Dinner is at 6:30 PM", "Dinner may be at 7:45 PM",
+        "The bus leaves at 12:00", "The train leaves at 9:40, the bus at noon.", "Then 7:25 PM"))
 
     // What is worth writing up: people with a name, and those they talk with.
     val kitchen = by.getValue("kitchen").lines

@@ -1223,16 +1223,25 @@ def cmd_speakers(a):
         talk = {}
         for s0, s1, k in ref:
             talk[k] = talk.get(k, 0) + (s1 - s0)
+        def known(who):
+            clean = [(s0, s1) for s0, s1, k in ref if k == who and s1 - s0 >= 2.0 and s1 < length / 2 and
+                     not any(k2 != who and min(s1, e2) > max(s0, b2) for b2, e2, k2 in ref)]
+            clips, got = [], 0.0
+            for s0, s1 in clean:
+                if got >= 60:
+                    break
+                clips.append(x[int(s0 * RATE):int(s1 * RATE)])
+                got += s1 - s0
+            return enroll(prints, clips)
         me = max(talk, key=talk.get)
-        clean = [(s0, s1) for s0, s1, k in ref if k == me and s1 - s0 >= 2.0 and s1 < length / 2 and
-                 not any(k2 != me and min(s1, e2) > max(s0, b2) for b2, e2, k2 in ref)]
-        clips, got = [], 0.0
-        for s0, s1 in clean:
-            if got >= 60:
-                break
-            clips.append(x[int(s0 * RATE):int(s1 * RATE)])
-            got += s1 - s0
-        me_prints = enroll(prints, clips)
+        me_prints = known(me)
+        # What the naming works from, for other rules to be tried on without the audio: each line's print and who speaks in
+        # it, and the prints each speaker would be enrolled with.
+        short = lambda v: [round(float(f), 4) for f in v]
+        meeting["people"] = {str(k): [short(v) for v in (me_prints if k == me else known(k))] for k in talk}
+        meeting["heard"] = [dict(start=round(ln["vad"][0], 2), end=round(ln["vad"][1], 2), quiet=ln["quiet"], db=round(level_of(ln["samples"]), 1),
+                                 seconds=round(len(ln["samples"]) / RATE, 2), who=str(who), share=round(share, 2), print=short(ln["print"]))
+                            for ln in lines if ln["print"] is not None for who, share in [dominant(ref, *ln["vad"])]]
         for variant in variants:
             people = [Person("me", me_prints)] if "me" in variant and len(me_prints) >= 3 else []
             ident = Identifier(people, Bars(), variant)
@@ -1371,15 +1380,19 @@ def cmd_report(a):
     for r in spk:
         out += ["## Who spoke: %s%s (AMI far-field, first %s min of %d meetings; mean over meetings)" % (
             r["voiceprint"], " + words and speaker-change cuts" if r.get("asr") else "", r["minutes"], len(r["meetings"])), "",
-                "| variant | DER | missed | false alarm | confusion | no voice | purity | groups / speakers | me precision | me recall |",
+                "| variant | DER | missed | false alarm | confusion | no voice | purity | groups / speakers | me: % right of lines named | me: % found of lines |",
                 "|---|---|---|---|---|---|---|---|---|---|"]
         names = list(r["meetings"][0]["variants"]) if r["meetings"] else []
         for v in names:
             ms = [m["variants"][v] for m in r["meetings"] if v in m["variants"]]
-            avg = lambda k: sum(x.get(k, 0) for x in ms) / max(1, len(ms))
+            avg = lambda k: sum(x[k] for x in ms) / max(1, len(ms))
+            # Over the lines of the meetings where that person could be enrolled (not all have enough clean speech).
+            def of(k, n):
+                lines = sum(x.get(n, 0) for x in ms)
+                return "%.0f%% of %d" % (sum(x[k] * x[n] for x in ms if n in x) / lines, lines) if lines else ""
             out.append("| %s | %.1f | %.1f | %.1f | %.1f | %.1f | %.1f | %.1f / %.1f | %s | %s |" % (
                 v, avg("der"), avg("missed"), avg("false_alarm"), avg("confusion"), avg("unvoiced"), avg("purity"),
-                avg("groups"), avg("speakers"), "%.1f" % avg("me_precision") if "me" in v else "", "%.1f" % avg("me_recall") if "me" in v else ""))
+                avg("groups"), avg("speakers"), of("me_precision", "me_named"), of("me_recall", "me_lines")))
         out.append("")
     text = "\n".join(out)
     print(text)

@@ -6,7 +6,8 @@
 #   ~ words                  the title or the gist has one of the words
 # and an answer as a small model writes it, "= " before each line, its mistakes included (promises nobody made, numbers
 # nobody said, wrong line numbers): what is kept of it has to pass the same checks. So has "% ", what LFM2.5 2.6B really
-# wrote (2026-12-25): promises left out, a storm "decided", a day nobody said, everything twice.
+# wrote (2026-12-25): promises left out, a storm "decided", a day nobody said, everything twice; and "& ", what it wrote
+# another time: Sam's promise as "You will call", the time of a line as a deadline, "the fact 1:".
 == spring launch | 2026-11-24
 10:02 Maria: Okay, let's start. The main thing today is the spring launch date.
 10:02 Dev: The printer says the boxes won't be ready until the second week of March.
@@ -136,6 +137,22 @@
 % - - Winds up to ninety miles per hour (5)
 % - - Residents should stay inside and keep away from windows (6)
 % - - Sam needs black shoes, size thirteen (7, 8)
+& TITLE: Winter concert and storm warning
+& GIST: Sam shared details about a winter concert on December 17 and a powerful storm hitting the coast with high winds.
+& PROMISES:
+& - - You: Will put the concert on your calendar (by 6:06 PM)
+& - - None
+& DECISIONS:
+& - - The winter concert is scheduled for December 17 at six thirty, featuring Nora on violin
+& - - A powerful storm will hit the coast tonight with winds up to ninety miles an hour
+& - - You will call plumber Leo from Bright Pipes tomorrow to fix the dripping sink
+& FACTS:
+& - - The winter concert is on December 17 at six thirty
+& - - Nora is playing the violin
+& - - A powerful storm will hit the coast tonight
+& - - Winds up to ninety miles an hour
+& - - Plumber's name is Leo from Bright Pipes
+& - - Last time plumber charged was about a hundred and twenty
 == ride | 2026-12-05
 07:41 me: Good morning. For Alicia?
 07:41 Voice 9: Yes, good morning. The airport please, terminal four.
@@ -195,6 +212,18 @@
 % - - Voice 9 is flying to Denver #2
 % - - The sister's name is Theo #3
 % - - Alicia has been driving for about three years #4
+& TITLE: Airport trip to Denver
+& GIST: The user confirmed Alicia's airport details and discussed travel plans, including a new baby and flight to Denver.
+& PROMISES:
+& - - Voice 9: Will inform about traffic on Saturday (by 7:48 AM)
+& - - none
+& DECISIONS:
+& - - none
+& FACTS:
+& - the fact 1: Alicia's airport is terminal four (Saturday, December 5)
+& - the fact 2: Voice 9 is flying to Denver to see her sister (Saturday, December 5)
+& - the fact 3: The sister just had a baby boy named Theo
+& - the fact 4: There is construction by the bridge causing some Saturday traffic
 == clinic call | 2026-12-08
 14:20 Voice 12: Northside Dental, this is Karen, how can I help you?
 14:20 me: Hi, I need to move my appointment. It's the one on Thursday.
@@ -220,6 +249,18 @@
 = - Appointment moved to Wednesday, January 6 at 2:15 with Doctor Hale #9
 = FACTS:
 = - Karen works at Northside Dental #1
+& TITLE: Reschedule appointment to January 6
+& GIST: User Nora rescheduled her dental appointment from Thursday to January 6 at 2:15 PM with Doctor Hale.
+& PROMISES:
+& - - Nora: bring new insurance card
+& - - Voice 12: call if anything changes, twenty four hours before
+& DECISIONS:
+& - - Appointment moved to Wednesday, January 6, two fifteen with Doctor Hale
+& FACTS:
+& - - Northside Dental (Voice 12)
+& - - Nora (daughter's name)
+& - - January 6 at two fifteen (appointment time)
+& - - Doctor Hale (provider)
 == small talk | 2026-12-10
 19:15 Sam: It's so cold in here.
 19:15 me: I know, the heater just kicked on.
