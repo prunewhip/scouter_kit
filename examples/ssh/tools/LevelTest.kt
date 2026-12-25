@@ -1,7 +1,9 @@
 // Loud and quiet speech (Level.kt) on made-up signals, against the numbers its port in speech_eval.py gives (its
 // selftest checks the same ones: the two stay the same sums). Not part of the app: compiled on its own with Level.kt:
-// kotlinc LevelTest.kt ../app/src/main/kotlin/scouterkit/ssh/Level.kt -include-runtime -d t.jar && java -jar t.jar
+// kotlinc LevelTest.kt ../app/src/main/kotlin/scouterkit/ssh/{Level,Space}.kt -include-runtime -d t.jar && java -jar t.jar
+// Also whether a download goes on the phone (Space.kt).
 import scouterkit.ssh.Level
+import scouterkit.ssh.Space
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.max
@@ -96,6 +98,14 @@ fun main() {
     for (i in 0 until 30) tape.add(FloatArray(100) { (i * 100 + it).toFloat() }, 100)
     check("the tape", tape.slice(2500, 2503).toList() == listOf(2500f, 2501f, 2502f), tape.slice(2500, 2503).toList())
     check("too old", tape.slice(0, 1500).isEmpty() && tape.slice(2999, 5000).size == 1)
+
+    // A download on a nearly full phone: the speech model goes on it, the 2.6B after it no more, the 1.2B does.
+    check("room for the speech model", Space.lacking(661_835_310, 2_040_000_000) == null)
+    check("room for the 1.2B", Space.lacking(695_755_488, 1_378_000_000) == null)
+    val full = "the phone is too full: this needs 1.6 GB, 1.3 GB are free. Free up 716 MB and try again"
+    check("none for the 2.6B", Space.lacking(1_593_894_944, 1_378_000_000) == full, Space.lacking(1_593_894_944, 1_378_000_000))
+    check("a small file on a full phone", Space.lacking(6_000_000, 30_000_000) == null && Space.lacking(6_000_000, 10_000_000) != null)
+    check("everything there already", Space.lacking(0, 0) == null)
 
     println(if (failures == 0) "ok" else "$failures failed")
     if (failures > 0) kotlin.system.exitProcess(1)

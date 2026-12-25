@@ -363,11 +363,13 @@ Commands by voice through the glasses' microphone (the right arm; liblc3 decodes
 on the phone, offline, by sherpa-onnx 1.13.8 (`native/third_party/fetch_sherpa.sh`; its Kotlin API in
 `scouter_kit/third_party/sherpa_onnx_kotlin`) with NVIDIA's Parakeet TDT 0.6B v2 (English, int8). The Voice tab
 downloads the model once (about 660 MB from Hugging Face and GitHub at pinned revisions, each file checked by
-SHA-256, resumed where it stopped).
+SHA-256, resumed where it stopped). No download is started that would leave the phone nearly full (`Space.kt`).
 
 - **Listening**: push to talk (the right TouchBar's double tap by default, Alt+Space, the app's Listen
   buttons; again stops it), or always (Settings on the Voice tab: phrases must start with "Vox"). Silero VAD cuts
   phrases at half a second of quiet; *Realtime words* reads the phrase so far again every 0.6 s while it is spoken.
+  Through the phone's microphone (captions, Car mode, Radio Kiri) the detector hears a boosted copy, so that soft
+  voices count too (`Level.kt`).
 - **The band**: while voice is in use the terminal's top rows show what was heard and what it did, above a rule
   (the rows under it come back when it goes, a few seconds after; `Native.voiceBand`).
 - **Commands**: the sources by name ("laptop screen", "phone terminal"), next, back, terminal, screen, display

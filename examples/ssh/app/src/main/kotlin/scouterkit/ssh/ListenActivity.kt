@@ -234,6 +234,7 @@ class ListenActivity : Activity(), HearingCheck.Ui {
         t.addView(text("Listen", 21f, Ui.TEXT, Ui.BLACK))
         state = text("", 12.5f, Ui.MUTED)
         t.addView(state)
+        t.setOnClickListener { if (VoiceModel.available && !VoiceModel.ready(this)) getSpeech() }
         bar.addView(t, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(6) })
         speedPill = text("", 11f, Ui.TEXT, Ui.BOLD).apply {
             letterSpacing = 0.12f
@@ -300,7 +301,9 @@ class ListenActivity : Activity(), HearingCheck.Ui {
     private fun showTop() {
         val on = Listen.on
         state.text = when {
-            !VoiceModel.ready(this) -> "Download the speech model (Voice tab)"
+            !VoiceModel.available -> "This build has no speech engine"
+            VoiceModel.progress >= 0 -> "Getting the speech model: ${VoiceModel.progress / 1_000_000} of ${VoiceModel.bytes / 1_000_000} MB"
+            !VoiceModel.ready(this) -> VoiceModel.problem?.let { "No speech model: $it" } ?: "Tap to get the speech model (${VoiceModel.bytes / 1_000_000} MB)"
             !micAllowed() -> "Tap the orb and allow the microphone"
             on && Listen.paused -> "Paused until " + SimpleDateFormat("h:mm a", Locale.US).format(Date(Listen.pausedUntil)) + " · hold the orb"
             MicHub.silenced && on -> "Another app has the microphone"
@@ -309,6 +312,7 @@ class ListenActivity : Activity(), HearingCheck.Ui {
             else -> "Off · tap the orb to start"
         }
         state.setTextColor(when {
+            !VoiceModel.ready(this) -> if (VoiceModel.progress < 0 && VoiceModel.problem != null) Ui.WARN else Ui.ACCENT
             on && Listen.paused -> Ui.WARN
             on && Listen.speaking -> Ui.ACCENT
             on -> Ui.MUTED
@@ -330,8 +334,26 @@ class ListenActivity : Activity(), HearingCheck.Ui {
         showTop()
     }
 
+    // Nothing is heard without it: got from here (the orb, or the line beside it), as on Vox's Voice tab.
+    private fun getSpeech() {
+        if (VoiceModel.progress >= 0) return
+        dialog().setTitle("Download the speech model?")
+            .setMessage("Listening needs it, once: ${VoiceModel.bytes / 1_000_000} MB from Hugging Face and GitHub, each file checked. " +
+                "${Space.size(filesDir.usableSpace)} are free on this phone. Wi-Fi is best; it goes on where it stopped if interrupted.")
+            .setPositiveButton("Download") { _, _ ->
+                VoiceModel.progress = 0
+                Thread {
+                    VoiceModel.download(applicationContext)
+                    main.post { showTop() }
+                }.start()
+                showTop()
+            }
+            .setNegativeButton("Cancel", null).show()
+    }
+
     private fun toggle() {
         if (Listen.on || ListenService.running) ListenService.stop(this)
+        else if (VoiceModel.available && !VoiceModel.ready(this)) return getSpeech()
         else {
             settings.listenOn = true
             if (!micAllowed()) askMic() else ListenService.start(this)
@@ -973,7 +995,7 @@ class ListenActivity : Activity(), HearingCheck.Ui {
         t.addView(caps(when {
             progress >= 0 -> "downloading ${gb(progress)}"
             ready -> "ready"
-            problem != null -> "stopped: $problem"
+            problem != null -> "stopped"
             else -> "not downloaded"
         }, if (ready) Ui.GOOD else if (progress >= 0) Ui.ACCENT else Ui.FAINT, 9.5f))
         top.addView(t, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -984,6 +1006,7 @@ class ListenActivity : Activity(), HearingCheck.Ui {
         })
         r.addView(top)
         if (progress >= 0) r.addView(Progress(this).apply { fraction = progress.toFloat() / size }, lp().apply { topMargin = dp(8) })
+        else if (!ready && problem != null) r.addView(text(problem.replaceFirstChar { it.uppercase() } + ".", 12.5f, Ui.WARN).apply { setPadding(0, dp(6), 0, 0) })
         return r
     }
 
@@ -999,14 +1022,15 @@ class ListenActivity : Activity(), HearingCheck.Ui {
 
     private fun modelsPage(b: LinearLayout) {
         b.addView(text("On this phone, offline. Get LFM2.5 1.2B first (Ask, Hey Vox, catch-up); a deep model for meeting " +
-            "notes; EmbeddingGemma to find by meaning; SenseVoice for tone. Wi-Fi is best.", 12.5f, Ui.FAINT)
+            "notes; EmbeddingGemma to find by meaning; SenseVoice for tone. Wi-Fi is best. " +
+            "${Space.size(filesDir.usableSpace)} are free on this phone.", 12.5f, Ui.FAINT)
             .apply { setPadding(dp(4), 0, dp(4), dp(6)) })
         if (!LlmModels.usable()) b.addView(text("This build or phone cannot run the language models (vox_llm: ${LlmNative.available}, " +
             "CPU: ${LlmModels.cpuOk}).", 13f, Ui.WARN))
         for (m in LlmModels.ALL) {
             val busy = LlmModels.downloading == m.id
             b.addView(modelRow(m.name, m.about, m.part.size, LlmModels.ready(this, m), if (busy) maxOf(0L, LlmModels.progress) else -1,
-                if (busy) LlmModels.problem else null, onDownload = {
+                if (LlmModels.asked == m.id) LlmModels.problem else null, onDownload = {
                     if (LlmModels.downloading.isEmpty()) {
                         Thread { LlmModels.download(this, m); main.post { if (subpage == "models") showMore("models") } }.start()
                         ticker("models") { LlmModels.downloading.isNotEmpty() }

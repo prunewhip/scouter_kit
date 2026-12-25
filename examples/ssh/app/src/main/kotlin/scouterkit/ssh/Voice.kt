@@ -65,9 +65,12 @@ object VoiceModel {
     }
 
     // Each part into dir (names may hold folders), going on from a partial file, checked by size and SHA-256;
-    // progress(bytes in place). Blocks; throws why it stopped. Shared with Car mode's voice (KokoroModel).
+    // progress(bytes in place). Blocks; throws why it stopped, or why it did not start: the phone is too full. Shared with
+    // Car mode's voice (KokoroModel).
     fun fetch(dir: File, parts: List<Part>, progress: (Long) -> Unit) {
         dir.mkdirs()
+        val need = parts.filter { File(dir, it.name).length() != it.size }.sumOf { it.size - File(dir, it.name + ".part").length().coerceAtMost(it.size) }
+        Space.lacking(need, dir.usableSpace)?.let { throw IllegalStateException(it) }
         var done = parts.filter { File(dir, it.name).length() == it.size }.sumOf { it.size }
         progress(done)
         for (p in parts) {
@@ -394,7 +397,8 @@ internal class Floats {
 // first phrase (push to talk; 8 s for it to start, 20 s in all), else until stop(). onEnd: why it ended ("" for
 // a phrase or stop()). onSpeaking: speech started (true) or a phrase ended (false). flushOnStop: stopped mid-phrase,
 // what was said of it so far is read too (Car mode: Next pressed while still talking). lift: soft voices and loud ones
-// both, as Listen hears them (Level): the detector gets this many dB more, plus what a quiet room asks for.
+// both, as Listen hears them (Level): the detector gets this many dB more, plus (room) what a quiet room asks for, and
+// the phrase comes with a moment around it (AROUND).
 class VoiceListener(
     private val engine: Transcriber,
     private val realtime: Boolean,
@@ -408,7 +412,16 @@ class VoiceListener(
     private val mic: Mic = GlassesMic,
     private val every: Long = 600,
     private val lift: Int? = null,
+    private val room: Boolean = true,
 ) {
+    companion object {
+        // For who answers when asked, in a car too: over road noise 10 dB under the voice a beginner's phrases were understood
+        // 78 to 95% (soft ones 68 to 92%), noise alone was never taken for speech, and a tune under the voice cost nothing
+        // (with a quiet room's part added it did).
+        const val SOFT = 12
+        const val AROUND = 0.45 // seconds, before and after together
+    }
+
     @Volatile private var stopped = false
 
     fun start() = Thread({ run() }, "voice").start()
@@ -430,7 +443,7 @@ class VoiceListener(
             val got = FloatArray(4800)
             val window = FloatArray(512)
             var fill = 0
-            val room = Level.Room()
+            val quiet = Level.Room()
             val boost = Level.Boost()
             val louder = FloatArray(got.size)
             val tape = if (lift != null) Level.Tape(16000 * 30) else null
@@ -453,7 +466,7 @@ class VoiceListener(
                     var heardAs = got
                     if (lift != null && tape != null) {
                         val lv = Level.db(Level.rms(got, 0, n))
-                        boost.apply(got, n, lv, lift + Level.autoGain(room.add(lv)), louder)
+                        boost.apply(got, n, lv, lift + if (room) Level.autoGain(quiet.add(lv)) else 0f, louder)
                         tape.add(got, n)
                         heardAs = louder
                     }

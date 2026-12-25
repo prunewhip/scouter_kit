@@ -5211,7 +5211,8 @@ class ScouterService : Service() {
                         }
                     },
                     onSpeaking = onSpeaking, flushOnStop = true, onLive = onLive,
-                    mic = if (phone) HubMic(this@ScouterService, "car") else GlassesMic)
+                    mic = if (phone) HubMic(this@ScouterService, "car") else GlassesMic,
+                    lift = if (phone) VoiceListener.SOFT else null, room = false)
                 carListener = l
                 Session.listening = true
                 Session.changed()

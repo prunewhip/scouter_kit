@@ -705,7 +705,7 @@ object KiriPlayer {
         }
         val l = VoiceListener(e.also { it.always = testLive }, true, false, onPartial = { t -> main.post { soFar(my, t) } },
             onPhrase = { t ->
-                val s = e.seconds
+                val s = max(e.seconds - VoiceListener.AROUND, 0.1)
                 val c = e.curve
                 main.post { understood(my, t, s, c) }
             },
@@ -721,7 +721,8 @@ object KiriPlayer {
                 }
                 patient(my)
             },
-            mic = LateMic(testMic?.invoke(c, a.key + ((aim ?: a.piece)?.let { "/$it" } ?: ""), a.mode, tries) ?: HubMic(c, "kiri"), SystemClock.elapsedRealtime() + if (free) 700 else 450), every = 350)
+            mic = LateMic(testMic?.invoke(c, a.key + ((aim ?: a.piece)?.let { "/$it" } ?: ""), a.mode, tries) ?: HubMic(c, "kiri"), SystemClock.elapsedRealtime() + if (free) 700 else 450), every = 350,
+            lift = VoiceListener.SOFT, room = false)
         listener = l
         l.start()
     }

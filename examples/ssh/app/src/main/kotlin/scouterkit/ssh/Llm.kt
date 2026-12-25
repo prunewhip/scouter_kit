@@ -77,7 +77,8 @@ object LlmModels {
 
     @Volatile var downloading = "" // the model being downloaded
     @Volatile var progress = -1L
-    @Volatile var problem: String? = null
+    @Volatile var problem: String? = null // why the last download stopped
+    @Volatile var asked = "" // and which model that was
 
     fun dir(c: Context) = File(c.filesDir, "models")
     fun file(c: Context, m: Model) = m.path?.let { File(it) } ?: File(dir(c), m.part.name)
@@ -85,6 +86,7 @@ object LlmModels {
 
     fun download(c: Context, m: Model): String? {
         problem = null
+        asked = m.id
         downloading = m.id
         return try {
             VoiceModel.fetch(dir(c), listOf(m.part)) { progress = it }

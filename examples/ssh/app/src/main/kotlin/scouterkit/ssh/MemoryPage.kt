@@ -251,7 +251,8 @@ class MemoryPage(private val a: Activity, private val models: () -> Unit,
         }
         if (!d.model) {
             val v = if (!LlmModels.usable()) a.banner("info", "This phone or build cannot run the language models that write notes.", null)
-                else a.banner("spark", "Notes about conversations need a language model: LFM2.5 2.6B.", "Get it") { models() }
+                else a.banner("spark", "Notes about conversations need a language model: LFM2.5 2.6B (1.6 GB), or the 1.2B (0.7 GB) on a full phone.",
+                    "Get it") { models() }
             (v.layoutParams as? ViewGroup.MarginLayoutParams)?.bottomMargin = a.dp(16)
             status.addView(v)
             return
