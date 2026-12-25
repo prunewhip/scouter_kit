@@ -15,6 +15,8 @@ adb wait-for-device
 adb shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 1; done'
 adb install -r -g "$APK" > "$OUT/install.txt" 2>&1 || { cat "$OUT/install.txt"; exit 2; }
 for k in window_animation_scale transition_animation_scale animator_duration_scale; do adb shell settings put global "$k" 0; done
+# An emulator's starved launcher does not put "isn't responding" over the app, where it takes the taps meant for it.
+[ "$(adb shell getprop ro.boot.qemu | tr -d '\r')" = 1 ] && adb shell settings put global hide_error_dialogs 1
 adb logcat -c
 size=$(adb shell wm size | tr -d '\r' | sed -n 's/.*: \([0-9]*x[0-9]*\)$/\1/p' | sed -n '$p')
 W=${size%x*}
@@ -242,6 +244,7 @@ shot 30-back-home 3
 
 adb logcat -d -v time > "$OUT/logcat.txt" 2>&1
 grep -E " [IWE]/scouter *\(" "$OUT/logcat.txt" > "$OUT/vox.txt"
+grep "ANR in $PKG" "$OUT/logcat.txt" && echo "the app did not answer for a while (see above)"
 # A Java crash of this app ("FATAL EXCEPTION" then "Process: PKG"), or a native one (its tombstone names the app).
 if grep -A 2 "FATAL EXCEPTION" "$OUT/logcat.txt" | grep -q "Process: $PKG" || grep -q ">>> $PKG <<<" "$OUT/logcat.txt"; then
   grep -A 30 -E "FATAL EXCEPTION|>>> $PKG <<<" "$OUT/logcat.txt" > "$OUT/crash.txt"
