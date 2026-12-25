@@ -19,19 +19,14 @@ import java.nio.ByteOrder
 import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.math.abs
-import kotlin.math.log10
 import kotlin.math.max
-import kotlin.math.min
-import kotlin.math.pow
-import kotlin.math.sqrt
-import kotlin.math.tanh
 
 // Listen mode: the phone's microphone all day (ListenService keeps it), every phrase written down in listen.db and
 // the day's file. Two threads: hearing (the shared microphone -> the speech detector -> phrases waiting on disk)
 // and working (Parakeet reads them: at once while someone looks - Live - else in batches - Eco - so the phone rests
-// between). Quiet speech: the detector hears a boosted copy (the room's level found by itself, plus the chosen
-// boost) while Parakeet gets the audio as recorded; a second, more sensitive detector keeps quiet phrases the
-// first missed, when they hold real words.
+// between). Loud and quiet speech (Level): the detectors hear a boosted copy (the room's level found by itself, plus
+// the chosen boost, less for a loud voice); a second, more sensitive one keeps the quiet phrases the first missed, when
+// they hold real words. What is kept is the audio as recorded.
 object Listen {
     class Heard(val id: Long, val start: Long, val end: Long, val text: String, val quiet: Boolean, var who: String = "",
                 var voice: String = "", var mood: String = "", var fired: String = "")
@@ -110,6 +105,7 @@ object Listen {
     // Someone looks (the glasses' panel, the phone's page): phrases are read at once for a while.
     fun looking(ms: Long = 20_000) {
         lookUntil.set(SystemClock.elapsedRealtime() + ms)
+        Memory.stepAside(false)
         synchronized(lock) { lock.notifyAll() }
     }
 
@@ -170,52 +166,13 @@ object Listen {
             maxSpeechDuration = 20f),
         sampleRate = 16000)
 
-    // The automatic part of the boost: lifts a quiet room (its floor) to about -58 dBFS, at most +18 dB.
-    fun autoGain(floorDb: Float) = (-58f - floorDb).coerceIn(0f, 18f)
-
-    fun db(rms: Double) = if (rms <= 1e-9) -100f else (20 * log10(rms)).toFloat().coerceAtLeast(-100f)
-
-    fun rms(a: FloatArray, from: Int = 0, to: Int = a.size): Double {
-        var s = 0.0
-        for (i in from until to) s += a[i] * a[i]
-        return if (to > from) sqrt(s / (to - from)) else 0.0
-    }
-
-    // What the detector hears: louder by gain (linear), soft-limited near full scale so it never clips hard.
-    fun boosted(v: Float, gain: Float): Float {
-        val x = v * gain
-        val a = abs(x)
-        return if (a <= 0.8f) x else Math.copySign(0.8f + 0.2f * tanh((a - 0.8f) / 0.2f), x)
-    }
-
-    // The room's quiet level, following the quiet moments quickly and the loud ones slowly (about 1 dB in 5 s).
-    fun follow(floorDb: Float, levelDb: Float) = if (levelDb < floorDb) floorDb + (levelDb - floorDb) * 0.3f
-        else floorDb + min(0.02f, (levelDb - floorDb) * 0.01f)
+    // The boost the settings ask for in a room this quiet (dB); Level.Boost gives a loud voice less.
+    fun boostDb(settings: Settings, floorDb: Float) =
+        settings.listenBoost + if (settings.listenAutoLevel) Level.autoGain(floorDb) else 0f
 
     // ------------------------------------------------ hearing (the microphone to phrases on disk)
 
-    // The last 40 s of audio as recorded, by its position since the start (for a phrase's own samples).
-    private class Ring(val size: Int) {
-        private val a = FloatArray(size)
-        var total = 0L
-            private set
-
-        @Synchronized
-        fun add(src: FloatArray, n: Int) {
-            for (i in 0 until n) a[((total + i) % size).toInt()] = src[i]
-            total += n
-        }
-
-        @Synchronized
-        fun slice(from: Long, to: Long): FloatArray {
-            val f = max(max(from, 0L), total - size + 1)
-            val t = min(to, total)
-            if (t <= f) return FloatArray(0)
-            return FloatArray((t - f).toInt()) { a[((f + it) % size).toInt()] }
-        }
-    }
-
-    @Volatile private var ring: Ring? = null
+    @Volatile private var tape: Level.Tape? = null // the last minute, as recorded
     @Volatile private var speechFrom = -1L
 
     private fun hear(c: Context, run: Int) {
@@ -229,26 +186,27 @@ object Listen {
                 setState("download the speech model first (Voice tab)")
                 Thread.sleep(5000)
             }
-            val r = Ring(16000 * 40)
-            ring = r
-            val block = FloatArray(1600)
+            val r = Level.Tape(16000 * 60)
+            tape = r
+            val block = FloatArray(Level.BLOCK)
+            val louder = FloatArray(Level.BLOCK) // the same, as the detectors hear it
             val window = FloatArray(512)
             var fill = 0
             var cfg = ""
             var vadBase = 0L
             var anchorWall = System.currentTimeMillis()
             var anchorAt = 0L
-            val mains = ArrayDeque<LongArray>() // the first detector's phrases (start, end), the last minute
-            val quiets = ArrayList<LongArray>() // the second's, waiting to be compared
+            val room = Level.Room(floor)
+            val boost = Level.Boost()
             var lastLevel = 0L
             fun wall(at: Long) = anchorWall + (at - anchorAt) * 1000 / 16000
-            fun emit(a: Long, b: Long, quiet: Boolean) {
-                if (checking) return
-                val samples = r.slice(a - 4000, b + 1600) // a quarter second before, a tenth after
-                if (samples.size < 4800) return
-                ListenQueue.push(c, samples, wall(max(max(a - 4000, 0L), r.total - 16000L * 40 + 1)), quiet)
-                waiting = ListenQueue.seconds(c)
-                synchronized(lock) { lock.notifyAll() }
+            val phrases = Level.Phrases({ room.floor }) { from, to, quiet ->
+                val samples = if (checking) FloatArray(0) else r.slice(from, to)
+                if (samples.size >= 4800) {
+                    ListenQueue.push(c, samples, wall(max(from, r.total - r.size + 1)), quiet)
+                    waiting = ListenQueue.seconds(c)
+                    synchronized(lock) { lock.notifyAll() }
+                }
             }
             while (on && run == gen) {
                 if (sub == null) {
@@ -274,9 +232,10 @@ object Listen {
                     anchorAt = r.total
                 }
                 r.add(block, n)
-                val lv = db(rms(block, 0, n))
+                val lv = Level.db(Level.rms(block, 0, n))
                 level = lv
-                floor = follow(floor, lv).coerceIn(-100f, -20f)
+                if (!MicHub.silenced) floor = room.add(lv)
+                phrases.heard(r.total, n, lv)
                 val stop = paused || checking || MicHub.silenced
                 if (stop) {
                     setState(when {
@@ -299,15 +258,13 @@ object Listen {
                     vadBase = r.total - n
                     fill = 0
                     cfg = key
-                    mains.clear()
-                    quiets.clear()
+                    phrases.clear(vadBase)
                 }
                 val m = main ?: continue
-                val auto = if (settings.listenAutoLevel) autoGain(floor) else 0f
-                gainDb = settings.listenBoost + auto
-                val g = 10f.pow(gainDb / 20f)
+                boost.apply(block, n, lv, boostDb(settings, floor), louder)
+                gainDb = boost.gainDb
                 for (i in 0 until n) {
-                    window[fill++] = boosted(block[i], g)
+                    window[fill++] = louder[i]
                     if (fill == window.size) { // the detectors copy it in at once: no copy of our own
                         m.acceptWaveform(window)
                         second?.acceptWaveform(window)
@@ -315,6 +272,7 @@ object Listen {
                     }
                 }
                 val sp = m.isSpeechDetected()
+                phrases.speaking(r.total, sp, second?.isSpeechDetected() == true)
                 if (sp != speaking) {
                     speaking = sp
                     speechFrom = if (sp) r.total - 8000 else -1
@@ -325,34 +283,19 @@ object Listen {
                     val seg = m.front()
                     m.pop()
                     val a = vadBase + seg.start
-                    val b = a + seg.samples.size
-                    mains.addLast(longArrayOf(a, b))
-                    emit(a, b, false)
+                    phrases.main(a, a + seg.samples.size, r.total)
                 }
                 second?.let { q ->
                     while (!q.empty()) {
                         val seg = q.front()
                         q.pop()
                         val a = vadBase + seg.start
-                        quiets += longArrayOf(a, a + seg.samples.size)
+                        phrases.keen(a, a + seg.samples.size)
                     }
                 }
-                // A quiet phrase 1.5 s after it ended: kept when the first detector did not hear most of it.
-                val it = quiets.iterator()
-                while (it.hasNext()) {
-                    val p = it.next()
-                    if (r.total - p[1] < 24000) continue
-                    it.remove()
-                    val covered = mains.sumOf { q -> max(0L, min(q[1], p[1]) - max(q[0], p[0])) }
-                    if (covered < (p[1] - p[0]) * 0.3) {
-                        // Logged to find why real transcripts show quiet lines repeating ones already written.
-                        Log.i(ScouterService.TAG, "listen: quiet phrase ${(p[1] - p[0]) / 1600 / 10.0} s, " +
-                            "${covered * 100 / max(1L, p[1] - p[0])}% heard by the first detector, ${mains.size} of its phrases " +
-                            "kept, it hears speech now: ${m.isSpeechDetected()}")
-                        emit(p[0], p[1], true)
-                    }
-                }
-                while (mains.isNotEmpty() && r.total - mains.first()[1] > 16000L * 60) mains.removeFirst()
+                phrases.settle(r.total)
+                // The detectors count samples in 32 bits (37 hours): new ones long before, in a quiet moment.
+                if (r.total - vadBase > 16000L * 3600 * 12 && phrases.idle) cfg = ""
                 if (now - lastLevel > 1000) {
                     lastLevel = now
                     setState(when {
@@ -372,7 +315,7 @@ object Listen {
             sub?.let { MicHub.close(it) }
             main?.release()
             second?.release()
-            ring = null
+            tape = null
             speaking = false
         }
         // A fault never leaves Listen deaf: the hearing starts again (and again) while it is on.
@@ -497,6 +440,7 @@ object Listen {
                 waiting = ListenQueue.seconds(c)
                 speed = if (live(c, settings)) "live" else "eco"
                 runCatching { Meetings.tick(c) }
+                runCatching { Memory.tick(c) }.onFailure { Log.w(ScouterService.TAG, "memory: ${it.message}") }
                 // Vox is thinking (an answer, meeting notes): the model has the phone; the audio waits on disk.
                 if (Llm.busy.get() > 0) continue
                 // Someone looks: the model ready for the words as they are said.
@@ -505,7 +449,7 @@ object Listen {
                     lastWork = nowE
                 }
                 // The phrase being said, read every second while someone looks and nothing waits.
-                val r = ring
+                val r = tape
                 val from = speechFrom
                 if (engine != null && r != null && from >= 0 && speaking && nowE < lookUntil.get() && nowE - lastPartial > 1000 &&
                     ListenQueue.count(c) == 0) {
@@ -679,7 +623,7 @@ object Listen {
                             // How it was said: loudness, speed, and (SenseVoice) emotion and sounds.
                             runCatching {
                                 val secs = chunk.samples.size / 16000f
-                                val loud = db(rms(chunk.samples))
+                                val loud = Level.db(Level.rms(chunk.samples))
                                 val rate = if (secs > 0.5f) words.size / secs else 0f
                                 var emo = ""
                                 var snd = ""

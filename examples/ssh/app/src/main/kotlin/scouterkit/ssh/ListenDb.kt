@@ -11,9 +11,10 @@ import java.util.Date
 import java.util.Locale
 
 // Listen mode's memory (listen.db, the app's private files): conversations (a new one after 5 min without speech),
-// their lines (text, word times, who, how), the people Vox knows by voice and the voices it has not been told about.
+// their lines (text, word times, who, how), the people Vox knows by voice and the voices it has not been told about,
+// and the notes written about the conversations (Memory.kt). What is deleted takes with it all that was made from it.
 // lines_fts: the lines' words for searching (FTS4, English stemming).
-class ListenDb private constructor(context: Context) : SQLiteOpenHelper(context, "listen.db", null, 4) {
+class ListenDb private constructor(context: Context) : SQLiteOpenHelper(context, "listen.db", null, 5) {
     class Line(
         val id: Long, val conv: Long, val start: Long, val end: Long, val text: String,
         val person: String, val voice: String, val quiet: Boolean, val emotion: String, val sound: String,
@@ -41,12 +42,31 @@ class ListenDb private constructor(context: Context) : SQLiteOpenHelper(context,
         v2(db)
         v3(db)
         v4(db)
+        v5(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) v2(db)
         if (oldVersion < 3) v3(db)
         if (oldVersion < 4) v4(db)
+        if (oldVersion < 5) v5(db)
+    }
+
+    // Version 5: the memory. moments: what the phone's model wrote about a conversation, a row per chapter (people: the ids
+    // of who spoke, ",id,id,"). memories: things worth keeping, each with the line it comes from (kind: MemoryNotes.PROMISE
+    // and so on; who: a person's or a voice's id; due: the end of a day, 0 none; done: 0 open, -1 taken away, else when it
+    // was ticked off). A conversation's noted: 0 not written up yet, -1 too little in it, else when.
+    private fun v5(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE moments(id INTEGER PRIMARY KEY, conv INTEGER NOT NULL, started INTEGER NOT NULL, " +
+            "ended INTEGER NOT NULL, title TEXT NOT NULL, gist TEXT NOT NULL, people TEXT NOT NULL DEFAULT '', vec BLOB)")
+        db.execSQL("CREATE INDEX moments_conv ON moments(conv)")
+        db.execSQL("CREATE INDEX moments_started ON moments(started)")
+        db.execSQL("CREATE TABLE memories(id INTEGER PRIMARY KEY, moment INTEGER NOT NULL DEFAULT 0, conv INTEGER NOT NULL DEFAULT 0, " +
+            "line INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL, kind TEXT NOT NULL, who TEXT NOT NULL DEFAULT '', " +
+            "text TEXT NOT NULL, quote TEXT NOT NULL DEFAULT '', due INTEGER NOT NULL DEFAULT 0, done INTEGER NOT NULL DEFAULT 0)")
+        db.execSQL("CREATE INDEX memories_conv ON memories(conv)")
+        db.execSQL("CREATE INDEX memories_at ON memories(at)")
+        db.execSQL("ALTER TABLE conversations ADD COLUMN noted INTEGER NOT NULL DEFAULT 0")
     }
 
     // Version 4: how a line was said (loudness dBFS, words a second), meetings and their notes.
@@ -94,7 +114,8 @@ class ListenDb private constructor(context: Context) : SQLiteOpenHelper(context,
                 put("started", start)
                 put("ended", end)
             })
-            else db.execSQL("UPDATE conversations SET ended = MAX(ended, ?), started = MIN(started, ?) WHERE id = ?", arrayOf<Any>(end, start, conv))
+            else db.execSQL("UPDATE conversations SET ended = MAX(ended, ?), started = MIN(started, ?), noted = 0 WHERE id = ?",
+                arrayOf<Any>(end, start, conv))
             val id = db.insert("lines", null, ContentValues().apply {
                 put("conv", conv)
                 put("start", start)
@@ -233,16 +254,53 @@ class ListenDb private constructor(context: Context) : SQLiteOpenHelper(context,
         arrayOf<Any>(if (soft) 1 else 0, person))
 
     @Synchronized
-    fun rename(person: String, name: String) = writableDatabase.execSQL("UPDATE people SET name = ? WHERE id = ?", arrayOf<Any>(name.trim(), person))
+    fun rename(person: String, name: String) {
+        val was = nameOf(person)
+        writableDatabase.execSQL("UPDATE people SET name = ? WHERE id = ?", arrayOf<Any>(name.trim(), person))
+        renameInNotes(was, name.trim())
+    }
 
-    // A person forgotten: their samples go, their lines keep the words without a name.
+    // A person forgotten: their samples go, their lines (and the notes about them) keep the words without a name.
     @Synchronized
     fun deletePerson(person: String) {
         val db = writableDatabase
+        val was = nameOf(person)
         db.delete("samples", "person = ?", arrayOf(person))
         db.delete("negatives", "person = ?", arrayOf(person))
         db.delete("people", "id = ?", arrayOf(person))
         db.execSQL("UPDATE lines SET person = '' WHERE person = ?", arrayOf(person))
+        whoInNotes(person, "")
+        if (person != Speakers.ME) renameInNotes(was, "someone")
+    }
+
+    // A person's name, or a voice's label ("" neither).
+    private fun nameOf(id: String): String {
+        for (q in listOf("SELECT name FROM people WHERE id = ?", "SELECT label FROM voices WHERE id = ?"))
+            readableDatabase.rawQuery(q, arrayOf(id)).use { c -> if (c.moveToFirst()) return c.getString(0) }
+        return ""
+    }
+
+    // The notes follow who said it: another id for one ("" nobody known).
+    private fun whoInNotes(from: String, to: String) {
+        val db = writableDatabase
+        db.execSQL("UPDATE memories SET who = ? WHERE who = ?", arrayOf<Any>(to, from))
+        db.execSQL("UPDATE moments SET people = replace(people, ?, ?) WHERE people LIKE ?",
+            arrayOf<Any>(",$from,", if (to.isEmpty()) "," else ",$to,", "%,$from,%"))
+    }
+
+    // ... and the name in their words ("Voice 13 will call" is Maria after all).
+    private fun renameInNotes(from: String, to: String) {
+        if (from.isBlank() || to.isBlank() || from == to) return
+        val db = writableDatabase
+        val whole = Regex("(?<![\\p{L}\\p{N}])" + Regex.escape(from) + "(?![\\p{L}\\p{N}])")
+        for ((table, column) in listOf("moments" to "title", "moments" to "gist", "memories" to "text")) {
+            val rows = ArrayList<Pair<Long, String>>()
+            db.rawQuery("SELECT id, $column FROM $table WHERE $column LIKE ?", arrayOf("%$from%")).use { c ->
+                while (c.moveToNext()) rows += c.getLong(0) to c.getString(1)
+            }
+            for ((id, was) in rows) db.execSQL("UPDATE $table SET $column = ? WHERE id = ?",
+                arrayOf<Any>(whole.replace(was, Regex.escapeReplacement(to)), id))
+        }
     }
 
     @Synchronized
@@ -305,6 +363,8 @@ class ListenDb private constructor(context: Context) : SQLiteOpenHelper(context,
             while (c.moveToNext()) Speakers.floats(c.getBlob(0))?.let { prints += it to c.getString(1) }
         }
         for ((model, list) in prints.groupBy { it.second }) addSamples(person, list.map { it.first }, "named", model)
+        renameInNotes(nameOf(voice), nameOf(person))
+        whoInNotes(voice, person)
         db.execSQL("UPDATE lines SET person = ?, voice = '' WHERE voice = ?", arrayOf<Any>(person, voice))
         db.delete("voices", "id = ?", arrayOf(voice))
     }
@@ -313,6 +373,7 @@ class ListenDb private constructor(context: Context) : SQLiteOpenHelper(context,
     @Synchronized
     fun assignLine(line: Long, person: String) {
         val db = writableDatabase
+        val was = lines(listOf(line)).firstOrNull()?.let { it.person.ifEmpty { it.voice } } ?: ""
         db.rawQuery("SELECT print, model, person FROM lines WHERE id = ?", arrayOf(line.toString())).use { c ->
             if (c.moveToFirst()) Speakers.floats(c.getBlob(0))?.let { p ->
                 val was = c.getString(2)
@@ -321,11 +382,14 @@ class ListenDb private constructor(context: Context) : SQLiteOpenHelper(context,
             }
         }
         db.execSQL("UPDATE lines SET person = ?, voice = '' WHERE id = ?", arrayOf<Any>(person, line))
+        db.execSQL("UPDATE memories SET who = ? WHERE line = ? AND who = ?", arrayOf<Any>(person, line, was))
     }
 
     // Two voice groups that are one person: the later one's lines join the earlier one.
     @Synchronized
     fun mergeVoice(from: String, into: String) {
+        renameInNotes(nameOf(from), nameOf(into))
+        whoInNotes(from, into)
         writableDatabase.execSQL("UPDATE lines SET voice = ? WHERE voice = ?", arrayOf<Any>(into, from))
         writableDatabase.delete("voices", "id = ?", arrayOf(from))
     }
@@ -529,6 +593,7 @@ class ListenDb private constructor(context: Context) : SQLiteOpenHelper(context,
                 })
                 ids += n
             }
+            ids.firstOrNull()?.let { db.execSQL("UPDATE memories SET line = ? WHERE line = ?", arrayOf<Any>(it, id)) }
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
@@ -538,7 +603,7 @@ class ListenDb private constructor(context: Context) : SQLiteOpenHelper(context,
 
     // ------------------------------------------------ deleting
 
-    // A conversation gone for good: its lines, their search entries, the conversation.
+    // A conversation gone for good: its lines, their search entries, the notes about it, the conversation.
     @Synchronized
     fun deleteConversation(conv: Long): Int {
         val db = writableDatabase
@@ -546,18 +611,218 @@ class ListenDb private constructor(context: Context) : SQLiteOpenHelper(context,
         try {
             db.execSQL("DELETE FROM lines_fts WHERE docid IN (SELECT id FROM lines WHERE conv = ?)", arrayOf<Any>(conv))
             val n = db.delete("lines", "conv = ?", arrayOf(conv.toString()))
+            db.delete("moments", "conv = ?", arrayOf(conv.toString()))
+            db.delete("memories", "conv = ?", arrayOf(conv.toString()))
             db.delete("conversations", "id = ?", arrayOf(conv.toString()))
             db.setTransactionSuccessful()
             return n
         } finally {
             db.endTransaction()
+            Search.forget()
         }
     }
 
+    // A line gone for good, with what was noted from it; the chapter it was in is written up again without it.
     @Synchronized
     fun deleteLine(id: Long) {
-        writableDatabase.delete("lines", "id = ?", arrayOf(id.toString()))
-        writableDatabase.delete("lines_fts", "docid = ?", arrayOf(id.toString()))
+        val l = line(id) ?: return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("lines", "id = ?", arrayOf(id.toString()))
+            db.delete("lines_fts", "docid = ?", arrayOf(id.toString()))
+            db.delete("memories", "line = ?", arrayOf(id.toString()))
+            if (db.delete("moments", "conv = ? AND started <= ? AND ended >= ?",
+                    arrayOf(l.conv.toString(), l.start.toString(), l.start.toString())) > 0)
+                db.execSQL("UPDATE conversations SET noted = 0, title = '' WHERE id = ?", arrayOf<Any>(l.conv))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+            Search.forget()
+        }
+    }
+
+    // ------------------------------------------------ the memory (Memory.kt)
+
+    class Moment(val id: Long, val conv: Long, val started: Long, val ended: Long, val title: String, val gist: String,
+                 val people: Set<String>, val vec: ByteArray?)
+
+    class Memo(val id: Long, val moment: Long, val conv: Long, val line: Long, val at: Long, val kind: String, val who: String,
+               val text: String, val quote: String, val due: Long, val done: Long)
+
+    fun linesOf(conv: Long): List<Line> = lines("WHERE conv = ?", arrayOf(conv.toString()), "start", 100_000)
+
+    fun conversation(id: Long): Conversation? =
+        readableDatabase.rawQuery("SELECT id, started, ended, title, meeting FROM conversations WHERE id = ?", arrayOf(id.toString()))
+            .use { c -> if (c.moveToFirst()) Conversation(c.getLong(0), c.getLong(1), c.getLong(2), c.getString(3), c.getInt(4) != 0) else null }
+
+    // The conversations not written up yet that began at `from` or later and ended before `before`, newest first, each with
+    // about how many characters its lines are (those of a line or two are left out).
+    fun unwritten(from: Long, before: Long): List<Pair<Conversation, Int>> {
+        val out = ArrayList<Pair<Conversation, Int>>()
+        readableDatabase.rawQuery("SELECT c.id, c.started, c.ended, c.title, c.meeting, SUM(length(l.text) + 30) FROM conversations c " +
+            "JOIN lines l ON l.conv = c.id WHERE c.noted = 0 AND c.started >= $from AND c.ended < $before " +
+            "GROUP BY c.id HAVING COUNT(*) >= 4 ORDER BY c.started DESC", null).use { c ->
+            while (c.moveToNext()) out += Conversation(c.getLong(0), c.getLong(1), c.getLong(2), c.getString(3), c.getInt(4) != 0) to c.getInt(5)
+        }
+        return out
+    }
+
+    // Written up (at: when; -1: too little in it to write up).
+    @Synchronized
+    fun setNoted(conv: Long, at: Long, title: String) =
+        writableDatabase.execSQL("UPDATE conversations SET noted = ?, title = ? WHERE id = ?", arrayOf<Any>(at, title, conv))
+
+    // A chapter's notes, in place of any there of the same stretch (started, ended: when its first and its last line
+    // began). What was ticked off or taken away stays so.
+    @Synchronized
+    fun saveMoment(conv: Long, started: Long, ended: Long, notes: MemoryNotes.Notes, people: Set<String>) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val done = HashMap<Pair<Long, String>, Long>()
+            db.rawQuery("SELECT line, kind, done FROM memories WHERE conv = $conv AND done != 0", null).use { c ->
+                while (c.moveToNext()) done[c.getLong(0) to c.getString(1)] = c.getLong(2)
+            }
+            db.execSQL("DELETE FROM moments WHERE conv = $conv AND started <= $ended AND ended >= $started")
+            db.execSQL("DELETE FROM memories WHERE conv = $conv AND moment != 0 AND at BETWEEN $started AND $ended")
+            val id = db.insert("moments", null, ContentValues().apply {
+                put("conv", conv)
+                put("started", started)
+                put("ended", ended)
+                put("title", notes.title)
+                put("gist", notes.gist)
+                put("people", if (people.isEmpty()) "" else people.joinToString(",", ",", ","))
+            })
+            for (i in notes.items) db.insert("memories", null, ContentValues().apply {
+                put("moment", id)
+                put("conv", conv)
+                put("line", i.line)
+                put("at", i.at)
+                put("kind", i.kind)
+                put("who", i.who)
+                put("text", i.text)
+                put("quote", i.quote)
+                put("due", i.due)
+                put("done", done[i.line to i.kind] ?: 0L)
+            })
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    // Notes of chapters the conversation no longer has (it went on, or lost a line) go. keep: when its chapters begin.
+    @Synchronized
+    fun dropMoments(conv: Long, keep: Set<Long>) {
+        val db = writableDatabase
+        db.execSQL("DELETE FROM moments WHERE conv = $conv AND started NOT IN (${keep.joinToString(",")})")
+        db.execSQL("DELETE FROM memories WHERE conv = $conv AND moment != 0 AND moment NOT IN (SELECT id FROM moments)")
+    }
+
+    private fun moments(where: String, order: String): List<Moment> {
+        val out = ArrayList<Moment>()
+        readableDatabase.rawQuery("SELECT m.id, m.conv, m.started, m.ended, m.title, m.gist, m.people, m.vec FROM moments m $where ORDER BY $order",
+            null).use { c ->
+            while (c.moveToNext()) out += Moment(c.getLong(0), c.getLong(1), c.getLong(2), c.getLong(3), c.getString(4), c.getString(5),
+                c.getString(6).split(',').filter { it.isNotEmpty() }.toSet(), if (c.isNull(7)) null else c.getBlob(7))
+        }
+        return out
+    }
+
+    fun momentsOf(conv: Long): List<Moment> = moments("WHERE m.conv = $conv", "m.started")
+
+    // The chapters of a stretch of time, oldest first. whole: only of conversations written up to their end.
+    fun moments(from: Long, to: Long, whole: Boolean = false): List<Moment> =
+        moments((if (whole) "JOIN conversations c ON c.id = m.conv AND c.noted > 0 " else "") + "WHERE m.ended >= $from AND m.started < $to", "m.started")
+
+    // When the first chapter written up began (0: none is).
+    fun firstMoment(): Long = readableDatabase.rawQuery("SELECT MIN(started) FROM moments", null).use { c ->
+        if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else 0L
+    }
+
+    private fun memos(where: String, order: String, limit: Int): List<Memo> {
+        val out = ArrayList<Memo>()
+        readableDatabase.rawQuery("SELECT id, moment, conv, line, at, kind, who, text, quote, due, done FROM memories WHERE $where " +
+            "ORDER BY $order LIMIT $limit", null).use { c ->
+            while (c.moveToNext()) out += Memo(c.getLong(0), c.getLong(1), c.getLong(2), c.getLong(3), c.getLong(4), c.getString(5),
+                c.getString(6), c.getString(7), c.getString(8), c.getLong(9), c.getLong(10))
+        }
+        return out
+    }
+
+    // Promises not ticked off, made since `from`; all that was kept on purpose; everything (for the search): newest first.
+    fun promises(from: Long): List<Memo> = memos("kind = '${MemoryNotes.PROMISE}' AND done = 0 AND at >= $from", "at DESC", 400)
+    fun pins(): List<Memo> = memos("kind = '${MemoryNotes.PIN}' AND done >= 0", "at DESC", 300)
+    fun memos(): List<Memo> = memos("done >= 0", "at DESC", 20_000)
+    fun memosOf(moments: List<Moment>): List<Memo> = if (moments.isEmpty()) emptyList() else
+        memos("done >= 0 AND moment IN (${moments.joinToString(",") { it.id.toString() }})", "at", 20_000)
+
+    // Ticked off (when), open again (0) or taken away (-1).
+    @Synchronized
+    fun setDone(ids: List<Long>, done: Long) = writableDatabase.execSQL("UPDATE memories SET done = $done WHERE id IN (${ids.joinToString(",")})")
+
+    // Something kept on purpose; at is when it was said (the line that said it is found by it). False: kept already.
+    @Synchronized
+    fun keep(kind: String, who: String, text: String, at: Long, due: Long): Boolean {
+        val db = writableDatabase
+        db.rawQuery("SELECT 1 FROM memories WHERE at = $at AND kind = ? AND text = ?", arrayOf(kind, text)).use { c -> if (c.moveToFirst()) return false }
+        val l = lines("WHERE start = ?", arrayOf(at.toString()), "id DESC", 1).firstOrNull()
+        db.insert("memories", null, ContentValues().apply {
+            put("conv", l?.conv ?: 0L)
+            put("line", l?.id ?: 0L)
+            put("at", at)
+            put("kind", kind)
+            put("who", who)
+            put("text", text)
+            put("quote", l?.text ?: "")
+            put("due", due)
+        })
+        return true
+    }
+
+    // The chapters without a meaning vector yet: id, and what to make it from.
+    fun momentsNeedVectors(limit: Int): List<Pair<Long, String>> {
+        val out = ArrayList<Pair<Long, String>>()
+        readableDatabase.rawQuery("SELECT id, title, gist FROM moments WHERE vec IS NULL ORDER BY started DESC LIMIT $limit", null).use { c ->
+            while (c.moveToNext()) out += c.getLong(0) to c.getString(1) + ". " + c.getString(2)
+        }
+        return out
+    }
+
+    @Synchronized
+    fun setMomentVector(id: Long, packed: ByteArray) {
+        writableDatabase.update("moments", ContentValues().apply { put("vec", packed) }, "id = ?", arrayOf(id.toString()))
+    }
+
+    // From 0.73 to 1.33 every line began a conversation of its own: those that follow within GAP_MS become one. How many
+    // were joined to another.
+    @Synchronized
+    fun joinConversations(before: Long): Int {
+        val db = writableDatabase
+        val all = conversations(0, before)
+        var joined = 0
+        db.beginTransaction()
+        try {
+            var i = 0
+            while (i < all.size) {
+                var end = all[i].ended
+                var j = i + 1
+                while (j < all.size && all[j].started - end <= GAP_MS) {
+                    db.execSQL("UPDATE lines SET conv = ${all[i].id} WHERE conv = ${all[j].id}")
+                    db.execSQL("DELETE FROM conversations WHERE id = ${all[j].id}")
+                    end = maxOf(end, all[j].ended)
+                    j++
+                }
+                if (j > i + 1) db.execSQL("UPDATE conversations SET ended = $end, noted = 0 WHERE id = ${all[i].id}")
+                joined += j - i - 1
+                i = j
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return joined
     }
 
     // Conversations, newest first, each with its line count and first words.
@@ -604,6 +869,7 @@ object Transcripts {
     fun file(c: Context, dayStart: Long) =
         File(dir(c), "Transcript " + SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(dayStart)) + ".md")
 
+    @Synchronized
     fun write(c: Context, dayStart: Long) {
         val db = ListenDb.get(c)
         val end = ListenDb.nextDay(dayStart)
@@ -618,6 +884,8 @@ object Transcripts {
         val sb = StringBuilder()
         sb.append("# Transcript ").append(SimpleDateFormat("EEEE, MMMM d, yyyy", Locale.US).format(Date(dayStart))).append("\n\n")
         sb.append("Written by Vox Listen mode. ${lines.size} lines. Edits here are not read back.\n")
+        val notes = db.moments(dayStart, end).groupBy { it.conv }
+        val kept = db.memosOf(notes.values.flatten()).groupBy { it.moment }
         var conv = -1L
         for (l in lines) {
             if (l.conv != conv) {
@@ -625,6 +893,13 @@ object Transcripts {
                 val span = lines.filter { it.conv == conv }
                 sb.append("\n## ").append(short.format(Date(span.first().start))).append(" - ")
                     .append(short.format(Date(span.last().end))).append(" (").append(span.size).append(" lines)\n\n")
+                for (m in notes[conv] ?: emptyList()) {
+                    sb.append("> ").append(m.title).append(if (m.gist.isEmpty()) "" else ": ").append(m.gist).append("\n")
+                    for (k in kept[m.id] ?: emptyList()) sb.append("> - ").append(k.kind).append(": ")
+                        .append(if (k.kind == MemoryNotes.PROMISE) (names[k.who] ?: "Someone") + ", " else "").append(k.text)
+                        .append(if (k.done > 0) " (done)" else "").append("\n")
+                    sb.append("\n")
+                }
             }
             val who = names[l.person.ifEmpty { l.voice }] ?: ""
             sb.append(time.format(Date(l.start))).append("  ")

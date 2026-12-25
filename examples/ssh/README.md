@@ -505,18 +505,22 @@ with the app in the back.
   calendar events. A timer's end or a reminder shows on the glasses for 8 s (the display on for it), buzzes the
   phone and leaves a notification. Notes and reminders stay in Vox's private settings; Esc closes the hub.
 - **Listen mode** (Voice tab, Listen mode: `ListenActivity` + `ListenViews.kt`, a top bar with the orb (tap on / off,
-  hold pause) and a bottom bar of four places: Live (the conversation growing at the bottom as it is said, the
-  sound's trace, the words being said pinned under it), People (voices to name first, you, the people), Ask (answers
-  and finds), More (meetings, automations, hearing and the quiet-voice check, AI models, voice recognition);
-  `Listen.kt`, `ListenService`, `MicHub.kt`, `ListenDb.kt`, `Hearing.kt`):
+  hold pause) and a bottom bar of five places: Live (the conversation growing at the bottom as it is said, the
+  sound's trace, the words being said pinned under it), Memory (what was said, written up and searched), People (voices
+  to name first, you, the people), Ask (answers and finds), More (meetings, automations, hearing and the quiet-voice
+  check, AI models, voice recognition); `Listen.kt`, `Level.kt`, `ListenService`, `MicHub.kt`, `ListenDb.kt`,
+  `Hearing.kt`):
   the phone's microphone all day in its own microphone service, every phrase written down with its time in
   `listen.db` (conversations after 5 min of quiet, FTS4 search) and, as a file a day, `Transcript <date>.md` in the
   docs folder. One shared phone microphone (`MicHub`) feeds Listen, captions and Car mode together; one shared
   Parakeet (`Parakeet`). Phrases wait on disk (`ListenQueue`, 300 MB cap, crash-safe) and are read at once while
-  someone looks (the glasses' panel, the phone's page, charging: Live) or in batches every 2 min (Eco). Soft voices:
-  the detector hears a boosted copy (the chosen boost plus an automatic one from the room's quiet level, soft-
-  limited) while Parakeet reads the audio as recorded; a second, keener detector keeps quiet phrases the first
-  missed when they hold two real words. Sensitivity, boost, end pause and the microphone source are settings; the
+  someone looks (the glasses' panel, the phone's page, charging: Live) or in batches every 2 min (Eco). Loud and soft
+  voices (`Level.kt`): the detector hears a boosted copy (the chosen boost plus an automatic one from the room's quiet
+  level, the 10th percentile of the last 30 s; backed off within 10 ms while a voice is loud, so it does not bend, and
+  back at 30 dB a second); a second, keener detector gives the beginnings and the soft replies the first missed, each
+  moment written once, a quiet phrase only when it holds two real words. What is kept is the audio as recorded; before
+  Parakeet reads it, very soft speech and the soft end of a phrase that began loud are brought up, and clear speech read
+  as nothing is read once more, louder. Sensitivity, boost, end pause and the microphone source are settings; the
   quiet-voice check has someone read ten sentences (near / far), scores heard and words right, and replays the
   recording at other settings to suggest ones that pass. Thermal status severe pauses reading (the audio waits). On
   the glasses: hub **L** or **Alt+E** while it is on opens VOX//LISTEN (O on / off, P pause 15 min, arrows earlier
@@ -549,6 +553,15 @@ with the app in the back.
   (`Llm.hold`), Listen writes nothing down (its audio waits on disk), the model gets 6-7 of the 8 cores, and Listen
   catches up after. Live: a tap on a speaker's name (or "NAME ›" on an unnamed voice) names it from the people
   known, Me or a new name; holding a line offers "Who said this…" for that line alone.
+  Memory (`Memory.kt`, `MemoryNotes.kt`, `MemoryPage.kt`): conversations that are over are written up on the phone by the
+  2.6B model (else the best there is), in chapters of about 3,000 tokens: a title, the gist, promises (whose, by when),
+  decisions, facts. Each note is tied to the line it came from; what no line says is dropped, a number nobody said is
+  replaced by the line's own words, a promise is given to the one who made it or to nobody. By itself only while the phone
+  charges with its screen off, cool and silent, half the time, the last two weeks (or all); "Write now" at once. Someone
+  asking or looking has the first call on the model. The page: search (notes, then lines), what waits, open promises to
+  tick off, things kept ("hey vox, remember that …", typed, or a line held), every day's conversations; a note opens the
+  words it came from. Broad questions in Ask read these notes in place of the lines (Deep reads the lines); renaming a
+  voice renames it there, deleting a line or a conversation deletes what was made from it.
   Meetings (`Meetings.kt`): started on the glasses (S in VOX//LISTEN, a title or Enter), on the Listen page, or by
   a calendar event with two or more people invited (ends 5 min after it). Meanwhile B bookmarks the last 30 s, I
   keeps an action item, T a note, C catches you up (the last 5 minutes in three lines), A asks about the meeting;
@@ -564,8 +577,9 @@ with the app in the back.
   meetings, answers; it stays until Esc and keeps Listen at Live speed. A fault in Listen's threads starts them
   again (it never stays deaf). Automations (`Automations.kt`): rules on each line as it is written (words, who,
   mood) that show it on the glasses, notify, buzz, keep a hub note, set a reminder ("remind me to … in 20
-  minutes / at 7:30"), ask the phone's LFM what follows the phrase ("hey vox, …"), run a Vox command or POST a
-  webhook; "Hey Vox" and "Remind me" come on, others ready to switch on; edited and tried on the Listen page.
+  minutes / at 7:30"), keep a thing in the memory ("remember that …"), ask the phone's LFM what follows the phrase ("hey
+  vox, …"), run a Vox command or POST a webhook; "Hey Vox", "Remind me" and "Remember that" come on, others ready to
+  switch on; edited and tried on the Listen page.
 - **Copilot** (Home's Copilot tile: `CopilotActivity` + `Copilot.kt`): while it is on, what Listen mode hears is kept
   for Claude, and when an answer is needed (someone else's question, found by its "?" or the way it starts, settled
   1.5 s so a question in two breaths is one; or the user asks: Answer now, **Q** in the glasses' VOX//LIVE panel)

@@ -19,21 +19,36 @@ object Search {
     private var ids = LongArray(0)
     private var vecs = ByteArray(0)
     private var count = 0
-    private var last = 0L
+    private var last = 0L // the newest line read in from listen.db
     private val lock = Any()
+    @Volatile private var stale = false
+
+    // Lines were deleted: the vectors are read in again at the next search.
+    fun forget() {
+        stale = true
+    }
 
     private fun index(c: Context) = synchronized(lock) {
+        if (stale) {
+            stale = false
+            count = 0
+            last = 0L
+        }
         ListenDb.get(c).vectors(last) { id, v ->
-            if (v.size != 260) return@vectors
-            if (count == ids.size) {
-                ids = ids.copyOf(maxOf(1024, ids.size * 2))
-                vecs = vecs.copyOf(maxOf(1024, ids.size) * 260)
-            }
-            ids[count] = id
-            System.arraycopy(v, 0, vecs, count * 260, 260)
-            count++
+            put(id, v)
             last = id
         }
+    }
+
+    private fun put(id: Long, v: ByteArray) {
+        if (v.size != 260) return
+        if (count == ids.size) {
+            ids = ids.copyOf(maxOf(1024, ids.size * 2))
+            vecs = vecs.copyOf(ids.size * 260)
+        }
+        ids[count] = id
+        System.arraycopy(v, 0, vecs, count * 260, 260)
+        count++
     }
 
     private val STOP = setOf("the", "a", "an", "and", "or", "of", "to", "in", "on", "at", "for", "is", "was", "what", "who",
@@ -67,14 +82,22 @@ object Search {
         return scored.filter { it.second >= floor }.sortedByDescending { it.second }.take(200).map { it.first }
     }
 
-    // Vectors for lines that have none yet (Listen's worker, in its quiet moments): at most n. Lines found.
+    // Vectors for lines, then for the memory's chapters, that have none yet (Listen's worker, in its quiet moments): at most
+    // n. How many it made.
     fun fill(c: Context, n: Int): Int {
         if (!Settings(c).listenMeaning || !LlmModels.usable() || !LlmModels.ready(c, LlmModels.EMBED) || Llm.busy.get() > 0) return 0
         val db = ListenDb.get(c)
         var done = 0
         for ((id, text) in db.needVectors(n)) {
-            val v = Llm.vector(c, text, false) ?: break
-            db.setVector(id, Llm.pack(v))
+            val v = Llm.pack(Llm.vector(c, text, false) ?: return done)
+            db.setVector(id, v)
+            // An older line than the newest read in: index() would pass it by, and it was never found by meaning until Vox
+            // was started again.
+            synchronized(lock) { if (id < last) put(id, v) }
+            done++
+        }
+        for ((id, text) in if (done < n) db.momentsNeedVectors(n - done) else emptyList()) {
+            db.setMomentVector(id, Llm.pack(Llm.vector(c, text, false) ?: return done))
             done++
         }
         return done

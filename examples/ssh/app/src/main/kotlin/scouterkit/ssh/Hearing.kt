@@ -6,7 +6,6 @@ import com.k2fsa.sherpa.onnx.Vad
 import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.pow
 
 // The quiet-voice check: someone (a soft-spoken voice) reads ten short sentences from where they usually are; Vox
 // says how many it heard, how many words it got right, and, from the same recording played again through the
@@ -61,23 +60,26 @@ class HearingCheck(private val c: Context, private val ui: Ui) {
             main = Vad(null, Listen.vadConfig(c, t, settings.listenPauseMs))
             second = if (settings.listenSecondChance) Vad(null, Listen.vadConfig(c, max(0.15f, t - 0.2f), settings.listenPauseMs, 0.3f)) else null
             // The room's level first: a moment of quiet.
-            ui.status("Quiet for 2 seconds…")
-            var floor = Listen.floor.takeIf { Listen.on } ?: -70f
-            val block = FloatArray(1600)
+            ui.status("Quiet for 3 seconds…")
+            val room = Level.Room(Listen.floor.takeIf { Listen.on } ?: -70f)
+            val boost = Level.Boost()
+            val block = FloatArray(Level.BLOCK)
+            val louder = FloatArray(Level.BLOCK)
             val window = FloatArray(512)
             var fill = 0
             val t0 = SystemClock.elapsedRealtime()
-            while (!stopped && SystemClock.elapsedRealtime() - t0 < 2000) {
+            while (!stopped && SystemClock.elapsedRealtime() - t0 < 3000) {
                 val n = s.read(block)
                 if (n <= 0) continue
                 audio.add(block, n)
-                floor = Listen.follow(floor, Listen.db(Listen.rms(block, 0, n)))
+                room.add(Level.db(Level.rms(block, 0, n)))
             }
-            val g = 10f.pow((settings.listenBoost + if (settings.listenAutoLevel) Listen.autoGain(floor) else 0f) / 20f)
             val fed = audio.size.toLong() // the detectors start here
-            fun feed(n: Int) {
+            fun feed(n: Int) { // as Listen.hear does
+                val lv = Level.db(Level.rms(block, 0, n))
+                boost.apply(block, n, lv, Listen.boostDb(settings, room.add(lv)), louder)
                 for (i in 0 until n) {
-                    window[fill++] = Listen.boosted(block[i], g)
+                    window[fill++] = louder[i]
                     if (fill == window.size) {
                         val w = window.copyOf()
                         main.acceptWaveform(w)
@@ -178,23 +180,21 @@ class HearingCheck(private val c: Context, private val ui: Ui) {
     private fun suggest(audio: FloatList, windows: List<Window>, settings: Settings): Suggestion? {
         val samples = audio.toArray()
         var best: Suggestion? = null
-        val floor = run {
-            var f = -70f
-            var i = 0
-            while (i + 1600 <= min(samples.size, 32000)) { f = Listen.follow(f, Listen.db(Listen.rms(samples, i, i + 1600))); i += 1600 }
-            f
+        val floor = Level.Room().let { r ->
+            for (i in 0 until min(samples.size, 48000) / Level.BLOCK) r.add(Level.db(Level.rms(samples, i * Level.BLOCK, (i + 1) * Level.BLOCK)))
+            r.floor
         }
         for (sens in settings.listenSensitivity..10) for (boost in listOf(settings.listenBoost, 12, 18, 24).filter { it >= settings.listenBoost }.distinct()) {
             if (stopped) return best
-            val g = 10f.pow((boost + Listen.autoGain(floor)) / 20f)
+            val heard = Level.boosted(samples, boost + Level.autoGain(floor))
             val vad = Vad(null, Listen.vadConfig(c, Listen.threshold(sens), settings.listenPauseMs))
             val found = ArrayList<Long>()
             try {
                 var i = 0
                 val w = FloatArray(512)
                 while (i + 512 <= samples.size) {
-                    for (k in 0 until 512) w[k] = Listen.boosted(samples[i + k], g)
-                    vad.acceptWaveform(w.copyOf())
+                    System.arraycopy(heard, i, w, 0, 512)
+                    vad.acceptWaveform(w)
                     while (!vad.empty()) { found += vad.front().start.toLong(); vad.pop() }
                     i += 512
                 }
@@ -293,8 +293,9 @@ class VoiceRecorder(private val c: Context, private val seconds: Int, private va
             }
             sub = s
             vad = Vad(null, Listen.vadConfig(c, Listen.threshold(settings.listenSensitivity), settings.listenPauseMs))
-            val g = 10f.pow(settings.listenBoost / 20f)
-            val block = FloatArray(1600)
+            val boost = Level.Boost()
+            val block = FloatArray(Level.BLOCK)
+            val louder = FloatArray(Level.BLOCK)
             val window = FloatArray(512)
             val raw = FloatArray((seconds + 2) * 16000)
             var size = 0
@@ -304,9 +305,11 @@ class VoiceRecorder(private val c: Context, private val seconds: Int, private va
             while (!stopped && SystemClock.elapsedRealtime() - t0 < seconds * 1000L) {
                 val n = s.read(block)
                 if (n <= 0) continue
+                val lv = Level.db(Level.rms(block, 0, n))
+                boost.apply(block, n, lv, settings.listenBoost.toFloat(), louder)
                 for (i in 0 until n) {
                     if (size < raw.size) raw[size++] = block[i]
-                    window[fill++] = Listen.boosted(block[i], g)
+                    window[fill++] = louder[i]
                     if (fill == window.size) {
                         vad.acceptWaveform(window.copyOf())
                         fill = 0
@@ -322,7 +325,7 @@ class VoiceRecorder(private val c: Context, private val seconds: Int, private va
                 val now = SystemClock.elapsedRealtime()
                 if (now - lastTick > 200) {
                     lastTick = now
-                    tick(seconds - ((now - t0) / 1000).toInt(), Listen.db(Listen.rms(block, 0, n)))
+                    tick(seconds - ((now - t0) / 1000).toInt(), lv)
                 }
             }
             vad.flush()

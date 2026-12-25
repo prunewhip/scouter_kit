@@ -192,8 +192,9 @@ class AskPage(private val a: Activity, private val titled: Boolean) {
         if (chat.isEmpty()) {
             if (!titled) chatList.addView(a.text("Ask Vox", 24f, Ui.TEXT, Ui.BLACK).apply { setPadding(a.dp(2), a.dp(10), 0, a.dp(2)) })
             chatList.addView(a.text(if (general) "The model on its own: no transcript, and nothing leaves the phone. It can be " +
-                "wrong about facts, so check what matters." else "About anything said, on this phone. Big questions are read " +
-                "in parts, with a bar and the time left. Listen pauses while Vox thinks and catches up after.", 13f, Ui.MUTED)
+                "wrong about facts, so check what matters." else "About anything said, on this phone. Big questions read the " +
+                "Memory's notes first; Deep reads every line, in parts. Listen pauses while Vox thinks and catches up after.",
+                13f, Ui.MUTED)
                 .apply { setPadding(a.dp(2), a.dp(if (titled) 6 else 0), 0, a.dp(8)) })
             val sug = column()
             fun ideas(list: List<String>) {
@@ -362,7 +363,8 @@ class AskPage(private val a: Activity, private val titled: Boolean) {
                     ans.notes = r.notes
                     ans.evidence = r.evidence
                     val secs = r.ms / 1000
-                    ans.meta = listOfNotNull(r.model, if (gen) "general" else null, if (r.lines > 0) "${r.lines} lines" else null,
+                    ans.meta = listOfNotNull(r.model, if (gen) "general" else null, if (r.chapters > 0) "${r.chapters} notes" else null,
+                        if (r.lines > 0) "${r.lines} lines" else null,
                         if (r.parts > 1) "${r.parts} parts" else null, "${secs / 60}:${"%02d".format(secs % 60)}",
                         if (r.stopped) "stopped" else null).joinToString(" · ")
                 }

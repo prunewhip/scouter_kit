@@ -19,22 +19,24 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-// Listen mode on the phone, in four places (the bar at the bottom): Live (what is said, as a conversation that
-// grows at the bottom while it is said, the sound and the words being said pinned under it), People (the voices to
-// name first, you, the people), Ask (questions and searches about anything said), More (meetings, automations,
+// Listen mode on the phone, in five places (the bar at the bottom): Live (what is said, as a conversation that
+// grows at the bottom while it is said, the sound and the words being said pinned under it), Memory (what was said,
+// written up: promises, things kept, each day's conversations; MemoryPage), People (the voices to name first, you, the
+// people), Ask (questions and searches about anything said), More (meetings, automations,
 // hearing and the quiet-voice check, the AI models, how voices are told apart). The top bar: the orb (tap on / off,
 // hold to pause) and what Listen is doing.
 class ListenActivity : Activity(), HearingCheck.Ui {
     companion object {
         const val EXTRA_RESUME = "resume"
-        const val EXTRA_TAB = "tab" // the place to open at: live, people, ask, more
+        const val EXTRA_TAB = "tab" // the place to open at: live, memory, people, ask, more
+        const val EXTRA_CONV = "conv" // Memory: a conversation to open
         // The Rainbow Passage (Fairbanks, 1960), read to give a voice: about 30 s.
         const val PASSAGE = "When the sunlight strikes raindrops in the air, they act as a prism and form a rainbow. The " +
             "rainbow is a division of white light into many beautiful colors. These take the shape of a long round arch, " +
             "with its path high above, and its two ends apparently beyond the horizon. There is, according to legend, a " +
             "boiling pot of gold at one end. People look, but no one ever finds it."
-        private val TABS = listOf(Triple("live", "Live", "mic"), Triple("people", "People", "eye"),
-            Triple("ask", "Ask", "spark"), Triple("more", "More", "list"))
+        private val TABS = listOf(Triple("live", "Live", "mic"), Triple("memory", "Memory", "bookmark"),
+            Triple("people", "People", "eye"), Triple("ask", "Ask", "spark"), Triple("more", "More", "list"))
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -64,6 +66,10 @@ class ListenActivity : Activity(), HearingCheck.Ui {
     private var lastAt = 0L
     private var loading = false
     private var again = false
+
+    // Memory; where Back goes from a conversation opened from another place ("" the Memory page).
+    private lateinit var memoryPage: MemoryPage
+    private var cameFrom = ""
 
     // People.
     private lateinit var peopleBody: LinearLayout
@@ -106,6 +112,7 @@ class ListenActivity : Activity(), HearingCheck.Ui {
         override fun run() {
             showTop()
             if (tab == "live") showNow()
+            if (tab == "memory") memoryPage.tick()
             Listen.looking(30_000)
             main.postDelayed(this, 1000)
         }
@@ -142,6 +149,8 @@ class ListenActivity : Activity(), HearingCheck.Ui {
         root.addView(bottomBar())
         setContentView(root)
         tabViews["live"] = buildLive()
+        memoryPage = MemoryPage(this, models = { showTab("more"); showMore("models") }, delete = this::deleteConv)
+        tabViews["memory"] = memoryPage.view
         tabViews["people"] = scrolled { peopleBody = it }
         askPage = AskPage(this, titled = false)
         tabViews["ask"] = askPage.view
@@ -152,6 +161,8 @@ class ListenActivity : Activity(), HearingCheck.Ui {
         if (TABS.none { it.first == tab }) tab = "live"
         if (intent?.getBooleanExtra(EXTRA_RESUME, false) == true) settings.listenOn = true
         showTab(tab)
+        val conv = intent?.getLongExtra(EXTRA_CONV, 0L) ?: 0L
+        if (conv != 0L && savedInstanceState == null) openConv(conv, 0L, 0L)
     }
 
     override fun onResume() {
@@ -181,9 +192,13 @@ class ListenActivity : Activity(), HearingCheck.Ui {
         super.onDestroy()
     }
 
-    @Deprecated("Back closes a More page first")
+    @Deprecated("Back closes a More page or a conversation first")
     override fun onBackPressed() {
         if (tab == "more" && subpage.isNotEmpty()) return showMore("")
+        if (tab == "memory" && memoryPage.back()) {
+            if (cameFrom.isNotEmpty()) showTab(cameFrom)
+            return
+        }
         if (tab != "live") return showTab("live")
         @Suppress("DEPRECATION") super.onBackPressed()
     }
@@ -254,8 +269,17 @@ class ListenActivity : Activity(), HearingCheck.Ui {
         return bar
     }
 
+    // A conversation, on the Memory page; Back returns to the place it was opened from.
+    private fun openConv(conv: Long, line: Long, at: Long) {
+        val from = tab
+        showTab("memory")
+        cameFrom = from
+        memoryPage.show(conv, line, at)
+    }
+
     private fun showTab(k: String) {
         tab = k
+        cameFrom = ""
         getSharedPreferences("ui", Context.MODE_PRIVATE).edit().putString("listen_tab2", k).apply()
         for ((key, v) in tabViews) v.visibility = if (key == k) View.VISIBLE else View.GONE
         for ((key, p) in navItems) {
@@ -266,6 +290,7 @@ class ListenActivity : Activity(), HearingCheck.Ui {
         showTop()
         when (k) {
             "live" -> { loadLive(); showNow() }
+            "memory" -> memoryPage.refresh()
             "people" -> showPeople()
             "ask" -> askPage.refresh()
             "more" -> showMore(subpage)
@@ -470,13 +495,19 @@ class ListenActivity : Activity(), HearingCheck.Ui {
             fired.ifEmpty { null }?.let { "■ $it" })
         if (tags.isNotEmpty()) bubble.addView(caps(tags.joinToString(" · "), if (fired.isNotEmpty()) Ui.ACCENT else col, 9.5f)
             .apply { setPadding(0, dp(4), 0, 0) })
-        // Hold a line: who said it, or delete it or its whole conversation.
+        // Hold a line: keep it in the memory, who said it, or delete it or its whole conversation.
         bubble.setOnLongClickListener {
-            dialog().setItems(arrayOf("Who said this…", "Delete this line", "Delete this whole conversation")) { _, which ->
-                if (which == 0) return@setItems nameFrom(l, who, line = true)
+            dialog().setItems(arrayOf("Remember this", "Who said this…", "Delete this line", "Delete this whole conversation")) { _, which ->
+                if (which == 1) return@setItems nameFrom(l, who, line = true)
                 Thread {
                     val db = ListenDb.get(this)
-                    if (which == 1) {
+                    if (which == 0) {
+                        val fresh = Memory.keep(this, MemoryNotes.Kept(MemoryNotes.PIN, l.text), l.start)
+                        main.post {
+                            android.widget.Toast.makeText(this, if (fresh) "Remembered (Memory)" else "Remembered already",
+                                android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    } else if (which == 2) {
                         db.deleteLine(l.id)
                         Listen.linesChanged(this, listOf(ListenDb.dayStart(l.start)))
                         main.post { shownNames = 0; loadLive() }
@@ -701,7 +732,7 @@ class ListenActivity : Activity(), HearingCheck.Ui {
             listOf("rules", "Automations", "$rules on · Hey Vox, reminders, your own rules", "bolt"),
             listOf("hearing", "Hearing", "Soft voices, the quiet-voice check, speed", "mic"),
             listOf("models", "AI models", "$ready of ${LlmModels.ALL.size + 1} downloaded · LFM, meaning, tone", "spark"),
-            listOf("convs", "Conversations", "See each one, delete the ones you don't want kept", "trash"),
+            listOf("convs", "Conversations", "Read each one, delete the ones you don't want kept", "trash"),
             listOf("voices", "Voice recognition", VoiceprintModel.chosen(this).name + if (VoiceprintModel.ready(this)) " ready" else " not downloaded", "eye"),
         )
         val c = card()
@@ -1026,7 +1057,7 @@ class ListenActivity : Activity(), HearingCheck.Ui {
     private fun deleteConv(conv: ListenDb.Conversation, n: Int, then: () -> Unit) {
         val fmt = SimpleDateFormat("EEE MMM d, h:mm a", Locale.US)
         dialog().setTitle("Delete this conversation?").setMessage("${fmt.format(Date(conv.started))}, $n lines. It goes from the " +
-            "transcript, the search and the day's file. This cannot be undone.")
+            "transcript, the memory, the search and the day's file. This cannot be undone.")
             .setPositiveButton("Delete") { _, _ ->
                 Thread {
                     ListenDb.get(this).deleteConversation(conv.id)
@@ -1037,8 +1068,9 @@ class ListenActivity : Activity(), HearingCheck.Ui {
     }
 
     private fun convsPage(b: LinearLayout) {
-        b.addView(text("Newest first. Delete removes a conversation's lines everywhere (transcript, search, the day's file). " +
-            "On the Live tab, hold a line to delete it or its conversation.", 12.5f, Ui.FAINT).apply { setPadding(dp(4), 0, dp(4), dp(6)) })
+        b.addView(text("Newest first; a tap opens one. Delete removes a conversation everywhere (transcript, memory, search, the " +
+            "day's file). On the Live tab, hold a line to delete it or its conversation.", 12.5f, Ui.FAINT)
+            .apply { setPadding(dp(4), 0, dp(4), dp(6)) })
         val box = column()
         b.addView(box)
         Thread {
@@ -1057,6 +1089,9 @@ class ListenActivity : Activity(), HearingCheck.Ui {
                     top.addView(t, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                     top.addView(chip("Delete", false) { deleteConv(conv, n) { showMore("convs") } })
                     c.addView(top)
+                    c.isClickable = true
+                    c.setOnClickListener { openConv(conv.id, 0L, 0L) }
+                    if (conv.title.isNotEmpty()) c.addView(text(conv.title, 14.5f, Ui.TEXT).apply { setPadding(0, dp(6), 0, 0) })
                     if (first.isNotEmpty()) c.addView(text("“${first.take(160)}”", 13f, Ui.MUTED).apply { setPadding(0, dp(6), 0, 0) })
                     box.addView(c)
                 }

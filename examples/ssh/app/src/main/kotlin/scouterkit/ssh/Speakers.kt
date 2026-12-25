@@ -22,10 +22,10 @@ object VoiceprintModel {
     // earlier: an earlier file's size, still taken as the model (one sherpa-onnx replaced since, giving the same prints).
     class Choice(val id: String, val name: String, val about: String, val part: VoiceModel.Part, val earlier: Long = -1L)
 
-    private const val R = "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models"
+    // At a commit: sherpa-onnx's release page replaces its files (2026-11-19, 2026-12-07), and fresh downloads failed their check.
+    private const val R = "https://huggingface.co/csukuangfj/speaker-embedding-models/resolve/a8055d6daef723a6a4ecf4de233708575bf4994f"
     val CHOICES = listOf(
-        // Re-exported by sherpa-onnx on 2026-11-19 without a Pad that did nothing (v2.0.3, #4241): the file Vox pinned
-        // before (29292687 bytes, SHA-256 e197af7e...) is no longer served, so fresh downloads failed their check.
+        // Exported again on 2026-11-19 without a Pad that did nothing (v2.0.3, #4241); earlier: the file before that.
         Choice("campp", "CAM++", "light, accurate: best for all day", VoiceModel.Part("wespeaker_campp_lm.onnx",
             "$R/wespeaker_en_voxceleb_CAM%2B%2B_LM.onnx", 29281639, "231fe146b6ee64ffc39042e9953a1640fa3bd28c043ff3fcf0ea619e3aacb7ae"),
             earlier = 29292687),

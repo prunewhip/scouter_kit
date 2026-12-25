@@ -3,17 +3,17 @@
 
 The app's own steps are ported here line for line, so a change to them (or another model, or a setting) is measured
 on the same audio before it ships:
-  - hearing (Listen.hear): 100 ms blocks, the room's floor followed, a boosted copy (+6 dB, plus up to +18 dB in a
-    quiet room) for two Silero detectors (0.45 and the quiet-voice second chance at 0.25, a phrase ends at 0.6 s of
-    quiet), each phrase cut with 0.25 s before and 0.1 s after; a quiet phrase kept when the first detector heard
-    under 30% of it;
-  - words (VoiceEngine): Parakeet through sherpa-onnx, greedy, 4 threads; a line kept when Listen.usable() says so;
+  - hearing (Listen.hear, Level.kt): 100 ms blocks, the room's quiet level, a boosted copy (+6 dB, plus up to +18 dB in a
+    quiet room, less while someone is loud) for two Silero detectors (0.45 and the quiet-voice second chance at 0.25, a
+    phrase ends at 0.6 s of quiet), their phrases put together so that each moment is sent once;
+  - words (VoiceEngine): very soft speech, and the soft end of a phrase that began loud, brought up (Level.even); Parakeet
+    through sherpa-onnx, greedy, 4 threads; a line kept when Listen.usable() says so;
   - who (Speakers.Identifier): a voiceprint of the first 10 s, the people (an enrolled voice) and voice groups with
     the app's bars; speaker changes cut inside lines (Turns, sherpa-onnx's pyannote diarization on 30 s chunks); the
     voice groups of a finished conversation that sound alike merged (Listen.regroup).
 
   speech_eval.py fetch    --dir D [--models a,b] [--data asr|speakers|all]
-  speech_eval.py asr      --dir D --model NAME [--sets clean,other,ami,soft] [--n 120] [--modes direct,listen]
+  speech_eval.py asr      --dir D --model NAME [--sets clean,other,ami,soft,faint,mixed] [--n 120] [--modes direct,listen,before]
   speech_eval.py speakers --dir D --voiceprint campp|resnet293 [--asr-model NAME] [--meetings 4] [--minutes 15]
   speech_eval.py report   --dir D              (markdown of every result in D/results)
   speech_eval.py selftest                      (the pure parts: WER, DER, the identifier; no data, no models)
@@ -22,6 +22,9 @@ Data (CC-BY-4.0; pinned by commit and SHA-256): LibriSpeech test-clean and test-
 far-field microphone with words (edinburghcstr/ami, sdm) and with who spoke when (diarizers-community/ami, sdm).
 Needs numpy, pyarrow, soundfile, scipy and sherpa-onnx (pip). WER here uses one simple normalizer for every model
 (lower case, no punctuation, numbers as words, no fillers): compare models with it, not with leaderboards.
+Sets made from test-clean: soft (a soft voice across a room), faint (-60 dBFS, a whisper's level), mixed (one person at -20
+dBFS and one at -50, right after each other). Modes: direct (the recognizer alone), listen (through Listen's hearing),
+before (as Listen heard up to Vox 1.53).
 """
 import argparse
 import hashlib
@@ -50,6 +53,7 @@ DATA = {
                      328468433, "36f277c695a47e4f28b8f73060df611d89fa32deb0a095aca79330eb5d58249c"),
 }
 
+PRINTS = HF + "/csukuangfj/speaker-embedding-models/resolve/a8055d6daef723a6a4ecf4de233708575bf4994f"
 PV2 = HF + "/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8/resolve/1ab9323565ddb038682214b292f588070a538ce2"
 # name: files {file: (url, size, sha256)} or an archive (url, size, sha256) unpacked in place
 MODELS = {
@@ -63,16 +67,16 @@ MODELS = {
     "parakeet-unified": {"archive": (GH + "/asr-models/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming.tar.bz2",
                                      501350460, "99f63605b3a85a54c250c0869670a687b7d6598a47bf2421515e1f839a76e150")},
     "parakeet-ultra": {"archive": (GH + "/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8.tar.bz2",
-                                   487134290, "d216b71d7f628b3f2f2a20ee7ead39ff0b075984959eb4bf6ddf8dc8da737c09")},
+                                   488013917, "146a05bee1b4469581783aa27b6d24e0c6fe3da95c7771bb869d84f3328a743d")},
     "parakeet-v3": {"archive": (GH + "/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2",
-                                487211443, "1495e91b59d7fc53ddca91f3431758ec99f8fa253fdb0e1e851be0f72b14b0f9")},
+                                488343609, "daf34ca320386195087cf4a8fe1080b50cc3da2a5648a6a06291f69be5ca18e8")},
     "parakeet-v2-2611": {"archive": (GH + "/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2",
-                                     482440461, "6fc4426b54aa549a0019b8a75b8dea59164e71790a37ac56a045ad57f915f714")},
+                                     482499464, "a9f4d77966a4e739464084347424dbaf284f905534cf9864b76bdeb684de4bcc")},
     "silero": {"files": {"silero_vad.onnx": (GH + "/asr-models/silero_vad.onnx", 643854,
                                              "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6")}},
-    "campp": {"files": {"model.onnx": (GH + "/speaker-recongition-models/wespeaker_en_voxceleb_CAM%2B%2B_LM.onnx", 29281639,
+    "campp": {"files": {"model.onnx": (PRINTS + "/wespeaker_en_voxceleb_CAM%2B%2B_LM.onnx", 29281639,
                                        "231fe146b6ee64ffc39042e9953a1640fa3bd28c043ff3fcf0ea619e3aacb7ae")}},
-    "resnet293": {"files": {"model.onnx": (GH + "/speaker-recongition-models/wespeaker_en_voxceleb_resnet293_LM.onnx", 114336527,
+    "resnet293": {"files": {"model.onnx": (PRINTS + "/wespeaker_en_voxceleb_resnet293_LM.onnx", 114336527,
                                            "f65dbc820e534eef64ae12d1e289e20244d60e60f7f00d7b092092b1c458be2e")}},
     "pyannote-seg": {"files": {"model.onnx": (HF + "/csukuangfj/sherpa-onnx-pyannote-segmentation-3-0/resolve/9403a6902bb58e3d5ae8c7e77c3422de279db2e0/model.onnx",
                                               5992913, "220ad67ca923bef2fa91f2390c786097bf305bceb5e261d4af67b38e938e1079")}},
@@ -201,7 +205,37 @@ def wer(pairs):
     return 100.0 * errs / max(1, words), words
 
 
-# ------------------------------------------------ Listen's hearing (Listen.kt), ported
+def part_errors(refs, hyp):
+    """The errors and the words of each reference, said one after the other and transcribed as one: all aligned at once, an
+    extra word counted with the word before it."""
+    words = [(w, k) for k, r in enumerate(refs) for w in normalize(r)]
+    h = normalize(hyp)
+    d = [list(range(len(h) + 1))]
+    for i, (w, _) in enumerate(words):
+        row = [i + 1]
+        for j, x in enumerate(h):
+            row.append(min(d[i][j] + (w != x), d[i][j + 1] + 1, row[j] + 1))
+        d.append(row)
+    errs = [0] * len(refs)
+    i, j = len(words), len(h)
+    while i or j:
+        k = words[max(0, i - 1)][1] if words else 0
+        if i and j and d[i][j] == d[i - 1][j - 1] + (words[i - 1][0] != h[j - 1]):
+            errs[k] += words[i - 1][0] != h[j - 1]
+            i, j = i - 1, j - 1
+        elif i and d[i][j] == d[i - 1][j] + 1:
+            errs[k] += 1
+            i -= 1
+        else:
+            errs[k] += 1
+            j -= 1
+    return [(e, sum(k == n for _, k in words)) for n, e in enumerate(errs)]
+
+
+# ------------------------------------------------ loud and quiet (Level.kt), ported
+
+BLOCK = 1600
+
 
 def threshold(sensitivity=6):
     return min(0.7, max(0.2, 0.75 - 0.05 * min(10, max(1, sensitivity))))
@@ -211,20 +245,200 @@ def db(rms):
     return -100.0 if rms <= 1e-9 else max(-100.0, 20 * math.log10(rms))
 
 
-def follow(floor, level):
-    return floor + (level - floor) * 0.3 if level < floor else floor + min(0.02, (level - floor) * 0.01)
+def level_of(block):
+    import numpy as np
+    return db(float(np.sqrt(np.mean(block.astype(np.float64) ** 2))))
 
 
 def auto_gain(floor):
     return min(18.0, max(0.0, -58.0 - floor))
 
 
-def boosted(x, gain):
+def limit(y):
     import numpy as np
-    y = x * gain
     a = np.abs(y)
     return np.where(a <= 0.8, y, np.copysign(0.8 + 0.2 * np.tanh((a - 0.8) / 0.2), y)).astype(np.float32)
 
+
+def percentile(v, p):
+    s = sorted(v)
+    at = p * (len(s) - 1)
+    i = int(at)
+    return s[i] + (s[i + 1] - s[i]) * (at - i) if i + 1 < len(s) else s[i]
+
+
+class Room:
+    """The room's quiet level: the 10th percentile of the last 30 s of 0.1 s levels, digital silence left out."""
+
+    def __init__(self, start=-70.0):
+        self.last, self.since, self.floor = [], 0, start
+
+    def add(self, level):
+        if level <= -95.0:
+            return self.floor
+        self.last = (self.last + [level])[-300:]
+        self.since += 1
+        if len(self.last) >= 20 and self.since >= 10:
+            self.since = 0
+            self.floor = min(-20.0, max(-100.0, percentile(self.last, 0.10)))
+        return self.floor
+
+
+class Boost:
+    """What the detectors hear: louder by boost_db, a voice never above TOP; it comes back BACK dB a second."""
+    TOP, BACK = -24.0, 30.0
+
+    def __init__(self):
+        self.held, self.last = -100.0, None
+
+    def apply(self, block, level, boost_db):
+        import numpy as np
+        n = len(block)
+        self.held = max(level, self.held - self.BACK * n / RATE)
+        g = min(boost_db, max(0.0, self.TOP - self.held))
+        a, b = 10 ** ((g if self.last is None else self.last) / 20), 10 ** (g / 20)
+        ramp = n if b > a else min(n, 160)
+        gain = np.full(n, b)
+        gain[:ramp] = a + (b - a) * np.arange(1, ramp + 1) / ramp
+        self.last = g
+        return limit(block * gain)
+
+
+class Phrases:
+    """The two detectors' phrases put together: each moment once; a quiet phrase is what only the keener one heard."""
+    BEFORE, AFTER, OVER = RATE // 4, RATE * 35 // 100, 7.0
+
+    def __init__(self, room, emit):
+        self.room, self.emit = room, emit
+        self.levels, self.mains, self.quiets = [-100.0] * 1024, [], []
+        self.last_end, self.main_from, self.keen_from, self.join_from = 0, -1, -1, -1
+
+    def heard(self, total, n, level):
+        for p in range((total - n) // BLOCK, (total - 1) // BLOCK + 1):
+            self.levels[p % 1024] = level
+
+    def speaking(self, total, main, keen):
+        if not keen:
+            self.keen_from = -1
+        elif self.keen_from < 0:
+            self.keen_from = max(0, total - RATE // 2)
+        if not main:
+            self.main_from = -1
+        elif self.main_from < 0:
+            self.main_from = max(0, total - RATE // 2)
+            self.join_from = self.keen_from
+
+    def loud(self, p):
+        return self.levels[p % 1024] >= self.room.floor + self.OVER
+
+    def main(self, start, end, total):
+        a = start
+        if 0 <= self.join_from < a:
+            fr = max(self.join_from, self.last_end, a - RATE * 5)
+            p = fr // BLOCK
+            while p * BLOCK < a and not self.loud(p):
+                p += 1
+            if p * BLOCK < a:
+                a = min(a, max(fr, (p - 1) * BLOCK))
+        self.join_from = -1
+        self.mains.append((a, end))
+        after = BLOCK if end - start >= RATE * 39 // 2 else self.AFTER
+        self.emit(max(a - self.BEFORE, self.last_end, 0), min(end + after, total), False, a, end)
+        self.last_end = end
+
+    def keen(self, start, end):
+        self.quiets.append((start, end))
+
+    def settle(self, total):
+        keep = []
+        for q in self.quiets:
+            age = total - q[1]
+            if age < RATE * 3 // 2 or (0 <= self.main_from < q[1] and age < RATE * 25):
+                keep.append(q)
+                continue
+            for a, b in self.uncovered(*q):
+                self.quiet_part(a, b, total)
+        self.quiets = keep
+        self.mains = [m for m in self.mains if total - m[1] <= RATE * 60]
+
+    def uncovered(self, a, b):
+        parts = [(a, b)]
+        for m in self.mains:
+            parts = [r for p in parts for r in
+                     ([p] if m[1] <= p[0] or m[0] >= p[1] else [(p[0], m[0]), (m[1], p[1])]) if r[1] > r[0]]
+        return parts
+
+    def quiet_part(self, fr, to, total):
+        if to - fr < RATE * 6 // 10:
+            return
+        ks = [p for p in range((fr + BLOCK - 1) // BLOCK, to // BLOCK) if self.loud(p)]
+        if len(ks) < 3:
+            return
+        a, b = max(fr, ks[0] * BLOCK - BLOCK), min(to, ks[-1] * BLOCK + BLOCK * 2)
+        before = max([m[1] for m in self.mains if m[1] <= a], default=0)
+        after = min([m[0] for m in self.mains if m[0] >= b], default=1 << 62)
+        self.emit(max(a - self.BEFORE, before), min(b + self.AFTER, after, total), True, a, b)
+
+
+FRAME = 320
+LOW, LIFT, SPREAD, MOST = -62.0, -55.0, 12.0, 36.0
+
+
+def frame_levels(x):
+    """dB of each 20 ms frame, the rumble under 100 Hz left out (a one-pole high-pass)."""
+    import numpy as np
+    n = len(x) // FRAME * FRAME
+    if n == 0:
+        return np.zeros(0)
+    a = math.exp(-2 * math.pi * 100 / RATE)
+    try:
+        from scipy.signal import lfilter
+        y = lfilter([a, -a], [1.0, -a], x[:n].astype(np.float64))
+    except ImportError:  # the same, a sample at a time
+        y, last, before = np.zeros(n), 0.0, 0.0
+        for i, v in enumerate(x[:n].tolist()):
+            last = a * (last + v - before)
+            before = v
+            y[i] = last
+    return 10 * np.log10(np.maximum(np.mean(y.reshape(-1, FRAME) ** 2, axis=1), 1e-10))
+
+
+def smooth(v, w):
+    import numpy as np
+    s = np.concatenate([[0.0], np.cumsum(v)])
+    i = np.arange(len(v))
+    lo, hi = np.maximum(0, i - w), np.minimum(len(v), i + w + 1)
+    return (s[hi] - s[lo]) / (hi - lo)
+
+
+def even(x):
+    """Level.even: a phrase as the recognizer gets it; only what it could not read (very soft speech, or the soft end
+    of a phrase that is loud elsewhere) is brought up."""
+    import numpy as np
+    lv = frame_levels(x)
+    if len(lv) < 10:
+        return x
+    env = np.array([lv[max(0, i - 12):i + 13].max() for i in range(len(lv))])
+    noise, top = percentile(lv.tolist(), 0.10), percentile(env.tolist(), 0.95)
+    if top < -90.0:
+        return x
+    base = LIFT - top if top < LOW else 0.0
+    gain = np.where(env <= noise + 8.0, np.nan, np.minimum(MOST, base + np.maximum(0.0, top - env - SPREAD)))
+    said = ~np.isnan(gain)
+    if not said.any() or (base == 0.0 and not (gain[said] >= 1.0).any()):
+        return x
+    at = np.arange(len(gain))
+    g = smooth(smooth(np.interp(at, at[said], gain[said]), 5), 5)
+    k = np.clip((np.arange(len(x)) - FRAME / 2) / FRAME, 0, len(g) - 1)
+    return limit(x * 10 ** (np.interp(k, at, g) / 20))
+
+
+def clear(x):
+    lv = frame_levels(x)
+    return len(lv) >= 50 and int((lv >= percentile(lv.tolist(), 0.10) + 12.0).sum()) >= 20
+
+
+# ------------------------------------------------ Listen's hearing (Listen.kt), ported
 
 def vad(model, thr, pause_ms=600, min_speech=0.25):
     import sherpa_onnx
@@ -239,31 +453,39 @@ def vad(model, thr, pause_ms=600, min_speech=0.25):
     return sherpa_onnx.VoiceActivityDetector(c, buffer_size_in_seconds=60)
 
 
-def hear(audio, silero, boost=6.0, auto=True, second_chance=True, sensitivity=6, pause_ms=600, floor0=-70.0):
-    """Listen.hear on a recording: the phrases it would queue, as (from, to, quiet) in samples, already padded
-    (0.25 s before, 0.1 s after) the way emit() cuts them, plus (start, end) of the detector's own segment.
-    floor0: the room's quiet level Listen has learned by then (it keeps following it while it runs)."""
+def hear(audio, silero, boost=6.0, auto=True, second_chance=True, sensitivity=6, pause_ms=600, floor0=-70.0, before=False):
+    """Listen.hear on a recording: the phrases it would queue, as (from, to, quiet) in samples, cut as it cuts them,
+    plus (start, end) of what the detector heard. floor0: the room's quiet level Listen has learned by then (it keeps
+    following it while it runs). before: as Vox did up to 1.53 (one boost for loud and soft alike, a quiet phrase
+    whole or not at all)."""
     import numpy as np
     t = threshold(sensitivity)
     main = vad(silero, t, pause_ms)
     second = vad(silero, max(0.15, t - 0.2), pause_ms, 0.3) if second_chance else None
-    floor = floor0
+    room, louder, floor = Room(floor0), Boost(), floor0
     out, mains, quiets = [], [], []
     total, fill = 0, 0
     window = np.zeros(512, dtype=np.float32)
 
-    def emit(a, b, quiet):
-        lo, hi = max(a - 4000, 0, total - RATE * 40 + 1), min(b + 1600, total)
+    def emit(lo, hi, quiet, a, b):
+        lo = max(lo, 0, total - RATE * 60 + 1)
+        hi = min(hi, total)
         if hi - lo >= 4800:
             out.append((lo, hi, quiet, a, b))
 
-    for at in range(0, len(audio) - 1599, 1600):
-        block = audio[at:at + 1600]
+    phrases = Phrases(room, emit)
+    for at in range(0, len(audio) - BLOCK + 1, BLOCK):
+        block = audio[at:at + BLOCK]
         total += len(block)
-        level = db(float(np.sqrt(np.mean(block.astype(np.float64) ** 2))))
-        floor = min(-20.0, max(-100.0, follow(floor, level)))
-        g = 10 ** ((boost + (auto_gain(floor) if auto else 0.0)) / 20)
-        b = boosted(block, g)
+        level = level_of(block)
+        if before:
+            floor = floor + (level - floor) * 0.3 if level < floor else floor + min(0.02, (level - floor) * 0.01)
+            floor = min(-20.0, max(-100.0, floor))
+            b = limit(block * 10 ** ((boost + (auto_gain(floor) if auto else 0.0)) / 20))
+        else:
+            room.add(level)
+            phrases.heard(total, len(block), level)
+            b = louder.apply(block, level, boost + (auto_gain(room.floor) if auto else 0.0))
         i = 0
         while i < len(b):
             take = min(512 - fill, len(b) - i)
@@ -275,25 +497,33 @@ def hear(audio, silero, boost=6.0, auto=True, second_chance=True, sensitivity=6,
                 if second:
                     second.accept_waveform(window.copy())
                 fill = 0
+        phrases.speaking(total, main.is_speech_detected(), bool(second) and second.is_speech_detected())
         while not main.empty():
             s = main.front
-            a = s.start
-            mains.append((a, a + len(s.samples)))
-            emit(a, a + len(s.samples), False)
+            a, e = s.start, s.start + len(s.samples)
             main.pop()
-        if second:
-            while not second.empty():
-                s = second.front
-                quiets.append((s.start, s.start + len(s.samples)))
-                second.pop()
+            if before:
+                mains.append((a, e))
+                emit(a - 4000, e + 1600, False, a, e)
+            else:
+                phrases.main(a, e, total)
+        while second and not second.empty():
+            s = second.front
+            a, e = s.start, s.start + len(s.samples)
+            second.pop()
+            if before:
+                quiets.append((a, e))
+            else:
+                phrases.keen(a, e)
+        if not before:
+            phrases.settle(total)
+            continue
         keep = []
         for p in quiets:
             if total - p[1] < 24000:
                 keep.append(p)
-                continue
-            covered = sum(max(0, min(q[1], p[1]) - max(q[0], p[0])) for q in mains)
-            if covered < (p[1] - p[0]) * 0.3:
-                emit(p[0], p[1], True)
+            elif sum(max(0, min(q[1], p[1]) - max(q[0], p[0])) for q in mains) < (p[1] - p[0]) * 0.3:
+                emit(p[0] - 4000, p[1] + 1600, True, *p)
         quiets = keep
         mains = [q for q in mains if total - q[1] <= RATE * 60]
     out.sort()
@@ -327,8 +557,7 @@ class Asr:
         self.seconds = 0.0
         self.spent = 0.0
 
-    def timed(self, samples):
-        """VoiceEngine.timed: the text and its words with start times (s), from tokens starting with a space or ▁."""
+    def decode(self, samples):
         t0 = time.perf_counter()
         s = self.r.create_stream()
         s.accept_waveform(RATE, samples)
@@ -336,6 +565,15 @@ class Asr:
         res = s.result
         self.spent += time.perf_counter() - t0
         self.seconds += len(samples) / RATE
+        return res
+
+    def timed(self, samples, raw=False):
+        """VoiceEngine.timed: the text and its words with start times (s), from tokens starting with a space or ▁. raw: the
+        audio as it is, as Vox read it up to 1.53."""
+        level = samples if raw else even(samples)
+        res = self.decode(level)
+        if not raw and not res.text.strip() and clear(samples):
+            res = self.decode(limit(level * 1.5))
         words, w, at = [], "", 0.0
         toks, times = list(res.tokens), list(res.timestamps)
         if len(toks) == len(times):
@@ -810,16 +1048,17 @@ def soft_far(x, seed):
     return (y + pink(len(y), rng, -62)).astype(np.float32)
 
 
+MADE = ("clean", "soft", "faint", "mixed")  # the sets from test-clean
+
+
 def asr_sets(d, sets, n):
     rows = {}
-    if "clean" in sets or "soft" in sets:
+    if any(s in sets for s in MADE):
         r = read_rows(fetch_data(d, "librispeech-clean"), ["audio", "text"])
-        k = max(1, len(r) // n)
-        rows["clean"] = r[::k][:n]
-        if "soft" in sets:
-            rows["soft"] = rows["clean"]
-        if "clean" not in sets:
-            del rows["clean"]
+        clean = r[::max(1, len(r) // n)][:n]
+        for s in MADE:
+            if s in sets:
+                rows[s] = list(zip(clean[::2], clean[1::2])) if s == "mixed" else clean
     if "other" in sets:
         r = read_rows(fetch_data(d, "librispeech-other"), ["audio", "text"])
         rows["other"] = r[::max(1, len(r) // n)][:n]
@@ -830,43 +1069,67 @@ def asr_sets(d, sets, n):
     return rows
 
 
-def cmd_asr(a):
+def scaled(x, dbfs):
     import numpy as np
+    return (x * 10 ** (dbfs / 20) / max(1e-9, np.sqrt(np.mean(x ** 2)))).astype(np.float32)
+
+
+def heard(name, row, i):
+    """One item of a set as the phone's microphone gets it: what is said (a reference for each voice), the audio, the room's
+    level. The room (a quiet one, -66 dBFS) is there 2 s before and 3 s after (Listen's quiet-phrase check waits 1.5 s), and
+    under the speech too."""
+    import numpy as np
+    rng = np.random.default_rng(20_000 + i)
+    level = {"soft": -62.0, "faint": -74.0}.get(name, -66.0)
+    if name == "mixed":  # loud first or soft first, 0.3 s or 1 s apart
+        loud, soft = scaled(audio_of(row[0]["audio"]), -20), scaled(audio_of(row[1]["audio"]), -50)
+        gap = np.zeros(RATE * (3 if i % 4 < 2 else 10) // 10, dtype=np.float32)
+        body = np.concatenate([loud, gap, soft] if i % 2 == 0 else [soft, gap, loud])
+        refs = [r["text"] for r in (row if i % 2 == 0 else row[::-1])]
+    else:
+        body, refs = audio_of(row["audio"]), [row["text"]]
+        if name == "faint":
+            body = scaled(body, -60)
+    body = soft_far(body, i) if name == "soft" else body + pink(len(body), rng, level)
+    return refs, np.concatenate([pink(2 * RATE, rng, level), body, pink(3 * RATE, rng, level)]).astype(np.float32), level
+
+
+def cmd_asr(a):
     silero = os.path.join(fetch_model(a.dir, "silero"), "silero_vad.onnx")
     asr = Asr(a.dir, a.model, a.threads)
     sets = a.sets.split(",")
     result = dict(model=a.model, sherpa=sherpa_version(), n=a.n, sets={})
     for name, rows in asr_sets(a.dir, sets, a.n).items():
-        direct, listen, lost = [], [], 0
-        for i, row in enumerate(rows):
-            x = audio_of(row["audio"])
-            if name == "soft":
-                x = soft_far(x, i)
-            if "direct" in a.modes:
-                direct.append((row["text"], asr.timed(x)[0]))
-            if "listen" in a.modes:
-                # As Listen would get it: the room (a quiet one, -66 dBFS; the soft voice's, -62) 2 s before and
-                # 3 s after (its quiet-phrase check waits 1.5 s), under the speech too, with the room's level
-                # learned already (Listen follows it all along).
-                level = -62.0 if name == "soft" else -66.0
-                rng = np.random.default_rng(20_000 + i)
-                body = x if name == "soft" else x + pink(len(x), rng, level)
-                stream = np.concatenate([pink(2 * RATE, rng, level), body, pink(3 * RATE, rng, level)]).astype(np.float32)
+        entry = dict(utterances=len(rows))
+        examples = []
+        if "direct" in a.modes and name not in ("faint", "mixed"):
+            examples = [(row["text"], asr.timed(soft_far(audio_of(row["audio"]), i) if name == "soft" else audio_of(row["audio"]),
+                                                raw=True)[0]) for i, row in enumerate(rows)]
+            entry["direct_wer"], entry["words"] = wer(examples)
+        for mode in ("listen", "before"):
+            if mode not in a.modes.split(","):
+                continue
+            pairs, parts, lost, spoken, sent = [], [], 0, 0, 0
+            for i, row in enumerate(rows):
+                refs, stream, level = heard(name, row, i)
                 said = []
-                for lo, hi, quiet, _, _ in hear(stream, silero, floor0=level):
-                    t = asr.timed(stream[lo:hi])[0]
+                for lo, hi, quiet, _, _ in hear(stream, silero, floor0=level, before=mode == "before"):
+                    t = asr.timed(stream[lo:hi], raw=mode == "before")[0]
+                    sent += hi - lo
                     if usable(t, quiet):
                         said.append(t)
-                if not said:
-                    lost += 1
-                listen.append((row["text"], " ".join(said)))
-        entry = dict(utterances=len(rows))
-        if direct:
-            entry["direct_wer"], entry["words"] = wer(direct)
-        if listen:
-            entry["listen_wer"], _ = wer(listen)
-            entry["listen_lost"] = lost
-        entry["examples"] = [dict(ref=r, hyp=h) for r, h in (direct or listen)[:3]]
+                lost += not said
+                spoken += len(stream) - 5 * RATE
+                pairs.append((" ".join(refs), " ".join(said)))
+                if name == "mixed":
+                    parts.append(part_errors(refs, pairs[-1][1])[1 if i % 2 == 0 else 0])
+            entry[mode + "_wer"], entry["words"] = wer(pairs)
+            entry[mode + "_lost"] = int(lost)
+            entry[mode + "_sent"] = sent / max(1, spoken)
+            if parts:
+                entry[mode + "_soft_wer"] = 100.0 * sum(e for e, _ in parts) / max(1, sum(n for _, n in parts))
+            examples = examples or pairs
+        entry["examples"] = [dict(ref=r, hyp=h) for r, h in examples[:3]]
         result["sets"][name] = entry
         print(a.model, name, {k: v for k, v in entry.items() if k != "examples"}, flush=True)
     result["rtf"] = asr.spent / max(1e-9, asr.seconds)
@@ -1020,6 +1283,19 @@ def cmd_report(a):
                 cells += ["%.2f" % e["direct_wer"] if "direct_wer" in e else "", "%.2f" % e["listen_wer"] if "listen_wer" in e else ""]
             out.append("| %s | %s | %.3f |" % (r["model"], " | ".join(cells), r.get("rtf", 0)))
         out.append("")
+    for r in asr:
+        if not any("before_wer" in e for e in r["sets"].values()):
+            continue
+        out += ["## Listen's hearing, as Vox 1.53 had it and now (%s)" % r["model"], "",
+                "| set | WER before | now | nothing written, before | now | audio read, before | now | the soft voice's WER, before | now |",
+                "|---|---|---|---|---|---|---|---|---|"]
+        for s, e in r["sets"].items():
+            if "before_wer" in e and "listen_wer" in e:
+                soft = ["%.2f" % e[m + "_soft_wer"] if m + "_soft_wer" in e else "" for m in ("before", "listen")]
+                out.append("| %s (%d) | %.2f | %.2f | %d | %d | %.2f x | %.2f x | %s | %s |" % (
+                    s, e["utterances"], e["before_wer"], e["listen_wer"], e["before_lost"], e["listen_lost"], e["before_sent"],
+                    e["listen_sent"], *soft))
+        out.append("")
     for r in spk:
         out += ["## Who spoke: %s%s (AMI far-field, first %s min of %d meetings; mean over meetings)" % (
             r["voiceprint"], " + words and speaker-change cuts" if r.get("asr") else "", r["minutes"], len(r["meetings"])), "",
@@ -1045,6 +1321,64 @@ def cmd_fetch(a):
     for name in DATA:
         if a.data == "all" or (a.data == "asr" and name != "ami-speakers") or (a.data == "speakers" and name == "ami-speakers"):
             print("data", name, fetch_data(a.dir, name), flush=True)
+
+
+def selftest_level():
+    """Level.kt's port on the same made-up signals and numbers as tools/LevelTest.kt."""
+    import numpy as np
+
+    def voice(*dbs):
+        out, seed = np.zeros(len(dbs) * RATE, dtype=np.float32), 12345
+        for i in range(len(out)):
+            seed = (seed * 1103515245 + 12345) & 0x7fffffff
+            t = i / RATE
+            out[i] = (10 ** (dbs[i // RATE] / 20) * max(0.0, math.sin(2 * math.pi * 4 * t)) *
+                      (math.sin(2 * math.pi * 220 * t) + 0.5 * math.sin(2 * math.pi * 950 * t)) + (seed / 0x7fffffff * 2 - 1) * 1e-4)
+        return out
+
+    def near(x, want):
+        got = [level_of(x[i:i + RATE]) for i in range(0, len(x), RATE)]
+        assert all(abs(g - w) < 0.1 for g, w in zip(got, want)), got
+
+    for x in (voice(-20, -20), voice(-50, -50), np.zeros(32000, dtype=np.float32)):
+        assert even(x) is x
+    near(even(voice(-75, -75, -75, -75)), (-58.81, -58.92, -58.87, -58.92))
+    x = voice(-20, -20, -55, -55)
+    near(even(x), (-28.06, -28.06, -41.33, -40.05))
+    assert clear(x) and not clear(np.zeros(32000, dtype=np.float32))
+    room = Room()
+    for i in range(600):
+        room.add(-30.0 if i % 10 < 7 else -66.0)
+    for i in range(600):
+        room.add(-100.0)
+    assert abs(room.floor + 66) < 0.1, room.floor
+
+    def run(secs, said, main, keen):
+        out = []
+        r = Room()
+        p = Phrases(r, lambda lo, hi, quiet, a, b: out.append("%.2f-%.2f%s" % (lo / RATE, hi / RATE, "q" if quiet else "")))
+        for k in range(secs * 10):
+            total = (k + 1) * BLOCK
+            now = total / RATE
+            p.heard(total, BLOCK, next((lv for a, b, lv in said if a <= k / 10 < b), -70.0))
+            p.speaking(total, *(any(a + 0.3 <= now < b + 0.6 for a, b in w) for w in (main, keen)))
+            for a, b in main:
+                if b + 0.6 <= now < b + 0.7:
+                    p.main(int(a * RATE), int(b * RATE), total)
+            for a, b in keen:
+                if b + 0.6 <= now < b + 0.7:
+                    p.keen(int(a * RATE), int(b * RATE))
+            p.settle(total)
+        return " ".join(out)
+
+    loud = (2.0, 4.0, -30.0)
+    for got, want in ((run(8, [loud], [(2.0, 4.0)], [(1.9, 4.1)]), "1.75-4.35"),
+                      (run(12, [loud, (4.5, 6.0, -55.0)], [(2.0, 4.0)], [(1.9, 6.0)]), "1.75-4.35 4.15-6.35q"),
+                      (run(12, [(2.0, 3.5, -55.0), (3.5, 6.0, -30.0)], [(3.5, 6.0)], [(2.0, 6.1)]), "1.65-6.35"),
+                      (run(8, [(2.0, 4.0, -55.0)], [], [(2.0, 4.0)]), "1.75-4.35q"),
+                      (run(8, [], [], [(2.0, 4.0)]), ""),
+                      (run(14, [(2.0, 9.0, -30.0)], [(2.5, 9.0)], [(2.0, 4.0), (4.7, 9.0)]), "1.65-9.35")):
+        assert got == want, (got, want)
 
 
 def cmd_selftest(_):
@@ -1085,6 +1419,10 @@ def cmd_selftest(_):
     assert join_same([[0, 2, 1], [2, 4, 1], [4, 6, 2]]) == [[0, 4, 1], [4, 6, 2]]
     assert say_number("2008") == "two thousand eight" and say_number("1066") == "one thousand sixty six"
     assert say_number("1905") == "nineteen oh five"
+    assert part_errors(["one two three", "four five"], "one too three four") == [(1, 3), (1, 2)]
+    assert part_errors(["a cat", "the dog ran"], "a cat big the dog ran") == [(1, 2), (0, 3)]
+    assert part_errors(["hello there", "good morning"], "") == [(2, 2), (2, 2)]
+    selftest_level()
     print("selftest: ok")
 
 
@@ -1098,7 +1436,7 @@ def main():
     s = sub.add_parser("asr")
     s.add_argument("--dir", required=True)
     s.add_argument("--model", required=True, choices=ASR_MODELS)
-    s.add_argument("--sets", default="clean,other,ami,soft")
+    s.add_argument("--sets", default="clean,other,ami,soft,faint,mixed")
     s.add_argument("--modes", default="direct,listen")
     s.add_argument("--n", type=int, default=120)
     s.add_argument("--threads", type=int, default=4)

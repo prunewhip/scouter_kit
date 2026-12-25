@@ -279,6 +279,7 @@ object Llm {
     // format: the whole prompt with {system} and {user} in it, in place of the model's own (LlmCheck's test files).
     fun chat(c: Context, m: LlmModels.Model, system: String, user: String, maxTokens: Int = 700, temp: Float = 0.3f,
              onText: ((String) -> Unit)? = null, format: String? = null): String? = hold {
+        Memory.stepAside(true) // notes being written meanwhile wait for this
         stopAsked -= m.id
         val gpuNow = onGpu(c, m)
         val (text, failed) = chatOnce(c, m, system, user, maxTokens, temp, onText, format)

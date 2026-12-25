@@ -757,6 +757,7 @@ object Icons {
                 line(7f, 15f, 14.5f, 15f)
             }
             "next" -> poly(false, 9.5f, 6f, 15.5f, 12f, 9.5f, 18f)
+            "bookmark" -> poly(true, 6.5f, 4f, 17.5f, 4f, 17.5f, 20f, 12f, 15.5f, 6.5f, 20f)
             "check" -> poly(false, 5f, 12.5f, 10f, 17.5f, 19f, 7f)
             "close" -> {
                 line(6f, 6f, 18f, 18f)

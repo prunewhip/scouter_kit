@@ -5,6 +5,7 @@ import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.OfflineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
+import com.k2fsa.sherpa.onnx.OfflineRecognizerResult
 import com.k2fsa.sherpa.onnx.OfflineTransducerModelConfig
 import com.k2fsa.sherpa.onnx.OfflineWhisperModelConfig
 import com.k2fsa.sherpa.onnx.SileroVadModelConfig
@@ -140,48 +141,51 @@ class VoiceEngine(context: Context) : Transcriber {
             minSilenceDuration = 0.5f, minSpeechDuration = 0.2f, windowSize = 512, maxSpeechDuration = 20f), sampleRate = 16000)
     }
 
-    @Synchronized
-    override fun text(samples: FloatArray): String {
+    private fun decode(samples: FloatArray): OfflineRecognizerResult {
         val s = recognizer.createStream()
         try {
             s.acceptWaveform(samples, 16000)
             recognizer.decode(s)
-            return recognizer.getResult(s).text.trim()
+            return recognizer.getResult(s)
         } finally {
             s.release()
         }
     }
 
+    // A phrase read: very soft speech, and the soft end of a phrase that began loud, brought up first (Level.even).
+    // Clear speech read as nothing is read once more, a little louder.
+    private fun read(samples: FloatArray): OfflineRecognizerResult {
+        val even = Level.even(samples)
+        val r = decode(even)
+        return if (r.text.isBlank() && Level.clear(samples)) decode(Level.louder(even, 1.5f)) else r
+    }
+
+    @Synchronized
+    override fun text(samples: FloatArray): String = read(samples).text.trim()
+
     // The text and its words with their start times (seconds into the phrase), from the tokens (a word starts at a
     // token beginning with a space or "▁").
     @Synchronized
     fun timed(samples: FloatArray): Pair<String, List<Pair<String, Float>>> {
-        val s = recognizer.createStream()
-        try {
-            s.acceptWaveform(samples, 16000)
-            recognizer.decode(s)
-            val r = recognizer.getResult(s)
-            val words = ArrayList<Pair<String, Float>>()
-            if (r.tokens.size == r.timestamps.size) {
-                val w = StringBuilder()
-                var at = 0f
-                fun close() {
-                    val t = w.toString().trim()
-                    if (t.isNotEmpty()) words += t to at
-                    w.setLength(0)
-                }
-                for (i in r.tokens.indices) {
-                    val t = r.tokens[i]
-                    if (t.startsWith(" ") || t.startsWith("▁")) close()
-                    if (w.isEmpty()) at = r.timestamps[i]
-                    w.append(t.replace('▁', ' '))
-                }
-                close()
+        val r = read(samples)
+        val words = ArrayList<Pair<String, Float>>()
+        if (r.tokens.size == r.timestamps.size) {
+            val w = StringBuilder()
+            var at = 0f
+            fun close() {
+                val t = w.toString().trim()
+                if (t.isNotEmpty()) words += t to at
+                w.setLength(0)
             }
-            return r.text.trim() to words
-        } finally {
-            s.release()
+            for (i in r.tokens.indices) {
+                val t = r.tokens[i]
+                if (t.startsWith(" ") || t.startsWith("▁")) close()
+                if (w.isEmpty()) at = r.timestamps[i]
+                w.append(t.replace('▁', ' '))
+            }
+            close()
         }
+        return r.text.trim() to words
     }
 
     @Synchronized
@@ -386,7 +390,8 @@ internal class Floats {
 // with realtime on, the phrase so far is read again every 0.6 s while it is spoken (onPartial). once: until the
 // first phrase (push to talk; 8 s for it to start, 20 s in all), else until stop(). onEnd: why it ended ("" for
 // a phrase or stop()). onSpeaking: speech started (true) or a phrase ended (false). flushOnStop: stopped mid-phrase,
-// what was said of it so far is read too (Car mode: Next pressed while still talking).
+// what was said of it so far is read too (Car mode: Next pressed while still talking). lift: soft voices and loud ones
+// both, as Listen hears them (Level): the detector gets this many dB more, plus what a quiet room asks for.
 class VoiceListener(
     private val engine: Transcriber,
     private val realtime: Boolean,
@@ -399,6 +404,7 @@ class VoiceListener(
     private val onLive: () -> Unit = {}, // the microphone is on (Car mode's chime)
     private val mic: Mic = GlassesMic,
     private val every: Long = 600,
+    private val lift: Int? = null,
 ) {
     @Volatile private var stopped = false
 
@@ -421,6 +427,10 @@ class VoiceListener(
             val got = FloatArray(4800)
             val window = FloatArray(512)
             var fill = 0
+            val room = Level.Room()
+            val boost = Level.Boost()
+            val louder = FloatArray(got.size)
+            val tape = if (lift != null) Level.Tape(16000 * 30) else null
             val before = Floats() // the last 0.3 s before speech: the phrase's start
             val phrase = Floats()
             var speaking = false
@@ -437,8 +447,15 @@ class VoiceListener(
                 if (n == 0) {
                     Thread.sleep(15)
                 } else {
+                    var heardAs = got
+                    if (lift != null && tape != null) {
+                        val lv = Level.db(Level.rms(got, 0, n))
+                        boost.apply(got, n, lv, lift + Level.autoGain(room.add(lv)), louder)
+                        tape.add(got, n)
+                        heardAs = louder
+                    }
                     for (i in 0 until n) {
-                        window[fill++] = got[i]
+                        window[fill++] = heardAs[i]
                         if (fill == window.size) {
                             vad.acceptWaveform(window.copyOf())
                             fill = 0
@@ -466,7 +483,8 @@ class VoiceListener(
                         speaking = false
                         phrase.clear()
                         onSpeaking(false)
-                        val t = engine.text(seg.samples)
+                        // From the tape: as recorded, with a moment before and after.
+                        val t = engine.text(tape?.slice(seg.start - 4000L, seg.start + seg.samples.size + 3200L) ?: seg.samples)
                         if (t.isNotEmpty()) {
                             heard = true
                             onPhrase(t)

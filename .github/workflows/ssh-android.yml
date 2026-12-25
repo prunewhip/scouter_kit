@@ -37,6 +37,18 @@ jobs:
           kotlinc app/src/main/kotlin/scouterkit/ssh/KiriSounds.kt tools/kiri_sounds_test.kt -include-runtime -d "$RUNNER_TEMP/t.jar"
           java -jar "$RUNNER_TEMP/t.jar"
 
+  listen-rules: # what of Listen needs no phone: the levels of loud and quiet speech, and what the memory's notes keep
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - working-directory: examples/ssh
+        run: |
+          src=app/src/main/kotlin/scouterkit/ssh
+          kotlinc $src/Level.kt tools/LevelTest.kt -include-runtime -d "$RUNNER_TEMP/l.jar"
+          java -jar "$RUNNER_TEMP/l.jar"
+          kotlinc $src/MemoryNotes.kt tools/MemoryTest.kt -include-runtime -d "$RUNNER_TEMP/m.jar"
+          java -jar "$RUNNER_TEMP/m.jar" tools/memory_talks.txt
+
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 60

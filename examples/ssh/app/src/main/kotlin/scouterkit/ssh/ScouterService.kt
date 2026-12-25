@@ -2481,7 +2481,7 @@ class ScouterService : Service() {
                     captionsDraw()
                 }
             },
-            mic = if (phone) HubMic(this, "captions") else GlassesMic)
+            mic = if (phone) HubMic(this, "captions") else GlassesMic, lift = if (phone) settings.listenBoost else null)
         capListener = l
         capState = "listening (the ${if (phone) "phone's" else "glasses'"} microphone)"
         l.start()

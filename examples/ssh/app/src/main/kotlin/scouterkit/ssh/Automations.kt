@@ -16,8 +16,9 @@ import java.util.Locale
 // Automations (Listen mode): rules that run on each line the moment it is written. A rule matches words (any of
 // its phrases, as whole words; "*" any line), who said it (anyone, me, not me, or a name) and how (an emotion),
 // then does any of: show it on the glasses, a phone notification, a buzz, a hub note, a reminder ("remind me to
-// call mom in 20 minutes"), ask the phone's LFM what follows the phrase and show the answer ("hey vox, what did
-// Maria say about the trip?"), a Vox command ("lights off", "timer 5 minutes"), a webhook (JSON POST). Each rule
+// call mom in 20 minutes"), keep it in the memory ("remember that the gate code is ..."), ask the phone's LFM what
+// follows the phrase and show the answer ("hey vox, what did Maria say about the trip?"), a Vox command ("lights off",
+// "timer 5 minutes"), a webhook (JSON POST). Each rule
 // rests a while after it fires. With a rule on, Listen reads phrases at once (Live) so the rules are timely.
 object Automations {
     class Rule(var id: String, var name: String, var on: Boolean, var words: String, var who: String, var mood: String,
@@ -42,21 +43,25 @@ object Automations {
     }
 
     val ACTIONS = linkedMapOf("glasses" to "show on the glasses", "notify" to "phone notification", "buzz" to "buzz the phone",
-        "note" to "hub note", "remind" to "reminder", "ask" to "ask the LFM", "command" to "Vox command", "webhook" to "webhook")
+        "note" to "hub note", "remind" to "reminder", "keep" to "keep it (Memory)", "ask" to "ask the LFM", "command" to "Vox command", "webhook" to "webhook")
 
     private fun prefs(c: Context) = c.getSharedPreferences("automations", Context.MODE_PRIVATE)
 
     @Volatile private var cache: List<Rule>? = null
 
-    // The rules; the first time, a few ready ones (two on: "hey vox" questions and "remind me").
+    // The rules; the first time, a few ready ones (three on: "hey vox" questions, "remind me" and "remember that").
     fun rules(c: Context): List<Rule> {
         cache?.let { return it }
         val raw = prefs(c).getString("rules", null)
-        val list = if (raw == null) defaults() else runCatching {
+        var list = if (raw == null) defaults() else runCatching {
             val a = JSONArray(raw)
             List(a.length()) { Rule.of(a.getJSONObject(it)) }
         }.getOrDefault(emptyList())
-        if (raw == null) save(c, list)
+        // "Remember that" came with 1.54: added once to rules saved before it.
+        val had = prefs(c).getBoolean("keep_rule", false)
+        if (!had && list.none { "keep" in it.actions }) list = list + defaults().filter { it.id == "keep" }
+        if (raw == null || !had) save(c, list)
+        if (!had) prefs(c).edit().putBoolean("keep_rule", true).apply()
         cache = list
         return list
     }
@@ -71,6 +76,8 @@ object Automations {
     private fun defaults() = listOf(
         Rule("heyvox", "Hey Vox", true, "hey vox, okay vox, ok vox", "me", "", mutableSetOf("ask", "glasses"), "", "", 5),
         Rule("remind", "Remind me", true, "remind me", "me", "", mutableSetOf("remind", "glasses"), "", "", 5),
+        Rule("keep", "Remember that", true, "remember, don't forget, note to self, make a note, take a note", "me", "",
+            mutableSetOf("keep"), "", "", 0),
         Rule("asked", "Things asked of me", false, "can you, could you, would you, please send, don't forget", "not me", "",
             mutableSetOf("glasses", "note"), "", "", 20),
         Rule("tense", "Raised voices", false, "*", "", "angry", mutableSetOf("glasses", "buzz"), "", "", 120),
@@ -90,6 +97,7 @@ object Automations {
             else -> if (!who.equals(r.who.trim(), true)) return null
         }
         if (r.mood.isNotEmpty() && r.mood != emotion) return null
+        if ("keep" in r.actions && MemoryNotes.kept(text) == null) return null // "do you remember ..." keeps nothing
         if (r.words.trim() == "*") return ""
         val t = norm(text)
         for (p in r.words.split(",").map { it.trim() }.filter { it.isNotEmpty() }) {
@@ -139,7 +147,9 @@ object Automations {
                 Hub.addReminder(c, atMs, what)
                 glasses(c, "Reminder set: $what at ${Hub.whenText(atMs)}")
             } ?: glasses(c, "Remind me: say \"remind me to … in 20 minutes\" or \"… at 7:30\"")
+            "keep" -> keep(c, text, at)
             "ask" -> {
+                if (keep(c, text, at)) continue // "hey vox, remember that ..."
                 val q = after(text, phrase)
                 glasses(c, "Vox › $q …")
                 val answer = runCatching { Think.run(c, q, emptyList(), "auto", false, false, onStep = {}, onText = {})?.answer }.getOrNull()
@@ -152,6 +162,14 @@ object Automations {
             "webhook" -> if (r.url.startsWith("http")) post(r.url, JSONObject().put("rule", r.name).put("text", text)
                 .put("who", who).put("at", at).put("phrase", phrase))
         }
+    }
+
+    // "Remember that the gate code is ...": kept in the memory, once (two rules may match the line). False: it asks for
+    // nothing to be kept.
+    private fun keep(c: Context, text: String, at: Long): Boolean {
+        val k = MemoryNotes.kept(text) ?: return false
+        if (Memory.keep(c, k, at)) glasses(c, (if (k.kind == MemoryNotes.PROMISE) "To do › " else "Remembered › ") + k.text)
+        return true
     }
 
     // "remind me to call mom in 20 minutes", "remind me in an hour to stretch", "remind me at 7:30 to leave".

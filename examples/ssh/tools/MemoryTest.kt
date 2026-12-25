@@ -1,0 +1,155 @@
+// The memory's notes (MemoryNotes.kt) without a phone. No arguments: the rules on their own, with the talks of
+// memory_talks.txt beside this file and the answers written there; exits 1 when one fails.
+//   prompts TALKS DIR        what the model is asked, a file for each talk (NAME.txt), and how it is told to answer (system.txt)
+//   check TALKS DIR LABEL    a real model's answers (NAME.txt in DIR), read and scored: a table; exits 1 under 60% right
+// kotlinc MemoryTest.kt ../app/src/main/kotlin/scouterkit/ssh/MemoryNotes.kt -include-runtime -d m.jar && java -jar m.jar
+import scouterkit.ssh.MemoryNotes
+import scouterkit.ssh.MemoryNotes.Said
+import java.io.File
+import java.time.LocalDate
+import java.time.ZoneId
+
+private const val ME = "me"
+
+private class Talk(val name: String, val lines: List<Said>, val want: List<String>, val answer: String)
+
+private fun at(day: String, hour: Int, minute: Int, second: Int = 0): Long =
+    LocalDate.parse(day).atTime(hour, minute, second).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+
+private fun talks(f: File): List<Talk> {
+    val out = ArrayList<Talk>()
+    var id = 0L
+    for (block in ("\n" + f.readText()).split("\n== ").drop(1)) {
+        val rows = block.lines()
+        val (name, day) = rows[0].split("|").map { it.trim() }
+        val lines = ArrayList<Said>()
+        for (r in rows.drop(1).filter { it.isNotEmpty() && it[0].isDigit() }) {
+            val (clock, rest) = r.split(" ", limit = 2)
+            val (who, text) = rest.split(": ", limit = 2)
+            val (h, m) = clock.split(":").map { it.toInt() }
+            id++
+            val t = at(day, h, m, (id % 3).toInt() * 15)
+            lines += Said(id, t, t + 4000, who, if (who == ME) "You" else who, text)
+        }
+        out += Talk(name, lines, rows.filter { it.take(2) in setOf("+ ", "- ", "~ ") },
+            rows.filter { it.startsWith("=") }.joinToString("\n") { it.drop(2) })
+    }
+    return out
+}
+
+// What a talk's notes lack, or have and should not.
+private fun missing(want: List<String>, n: MemoryNotes.Notes): List<String> = want.filter { w ->
+    val rest = w.drop(2)
+    if (w[0] == '~') rest.split(" ").none { it in (n.title + " " + n.gist).lowercase() }
+    else {
+        val (head, words) = rest.split(": ", limit = 2)
+        val kinds = head.substringBefore(' ').split("/")
+        val who = head.substringAfter(' ', "")
+        val hit = n.items.any { i ->
+            i.kind in kinds && (who.isEmpty() || i.who == who) &&
+                words.split(" ").all { any -> any.split("/").any { it in i.text.lowercase() } }
+        }
+        hit != (w[0] == '+')
+    }
+}
+
+private var failed = 0
+
+private fun same(what: String, got: Any?, want: Any?) {
+    if (got == want) return
+    failed++
+    println("FAILED $what: $got, not $want")
+}
+
+private fun rules(file: File) {
+    for (t in talks(file)) {
+        val n = MemoryNotes.read(t.answer, t.lines, ME)
+        same("${t.name}: the notes", n?.let { missing(t.want, it) }, emptyList<String>())
+        for (i in n?.items ?: emptyList()) same("${t.name}: \"${i.text}\" has its line", t.lines.any { it.id == i.line && it.at == i.at }, true)
+    }
+    val by = talks(file).associateBy { it.name }
+
+    // A bad answer: numbers nobody said, whose promises, nothing at all.
+    val spring = by.getValue("spring launch")
+    val bad = MemoryNotes.read("TITLE: Launch\nGIST: They met. It costs \$99,000.\nPROMISES:\n- Everyone: meet next Tuesday (#34)\n" +
+        "- Dev will order a cake #20\n- You will draft the press list by Thursday [28]\nDECISIONS:\n* March 3 is out #4, #5\n" +
+        "FACTS:\n- Riverside Hall quoted \$12,000 #9\n- The caterer costs \$5,000 #9", spring.lines, ME)!!
+    same("a sentence with a number nobody said goes", bad.gist, "They met.")
+    same("a promise nobody made goes", bad.items.none { "cake" in it.text }, true)
+    same("a wrong number: the line's own words", bad.items.any { it.text.startsWith("Riverside Hall quoted eleven thousand") }, true)
+    same("the press list's day", bad.items.first { "press list" in it.text }.due, at("2026-11-26", 23, 59, 59) + 999)
+    same("not notes at all", MemoryNotes.read("I cannot help with that.", spring.lines, ME), null)
+    same("nothing", MemoryNotes.read("", spring.lines, ME), null)
+
+    // What is worth writing up: people with a name, and those they talk with.
+    val kitchen = by.getValue("kitchen").lines
+    same("with a name", MemoryNotes.worth(kitchen, setOf(ME, "Sam")).size, kitchen.size)
+    same("only the TV", MemoryNotes.worth(kitchen, setOf("Priya")).size, 0)
+    same("nobody named yet", MemoryNotes.worth(kitchen, emptySet()).size, kitchen.size)
+    same("two lines", MemoryNotes.worth(kitchen.take(2), emptySet()).size, 0)
+
+    // Chapters: whole, in order, none too long.
+    for (room in listOf(300, 900, 9000)) {
+        val c = MemoryNotes.chapters(spring.lines, room)
+        same("chapters of $room: every line once", c.flatten().map { it.id }, spring.lines.map { it.id })
+        same("chapters of $room: none too long", c.all { it.size == 1 || MemoryNotes.prompt(it).length <= room + 60 }, true)
+    }
+
+    // Days, from a Thursday.
+    val now = at("2026-12-24", 10, 0)
+    for ((text, day) in listOf("by Friday" to "2026-12-25", "tomorrow morning" to "2026-12-25", "next Friday" to "2027-01-01",
+            "on January 6" to "2027-01-06", "the 28th" to "2026-12-28", "in two weeks" to "2027-01-07", "tonight" to "2026-12-24",
+            "Thursday" to "2026-12-31", "next week" to "", "last Friday" to "", "some day" to ""))
+        same("\"$text\"", MemoryNotes.due(text, now), if (day.isEmpty()) 0L else at(day, 23, 59, 59) + 999)
+    same("days to New Year's Day", MemoryNotes.daysTo(at("2027-01-01", 1, 0), now), 8)
+
+    // "Remember that ...".
+    for ((said, kept) in listOf(
+        "Hey Vox, remember that the gate code is 4521." to "pin The gate code is 4521",
+        "Hey box, remember to call the dentist tomorrow." to "promise Call the dentist tomorrow",
+        "Okay, note to self, buy milk on the way." to "pin Buy milk on the way",
+        "Remember that the key is under the mat." to "pin The key is under the mat",
+        "Vox, can you remember that my shoe size is ten?" to "pin My shoe size is ten",
+        "Hey vox, don't forget to send the invoice on Friday" to "promise Send the invoice on Friday",
+        "Please remember that I'm allergic to nuts." to "pin I'm allergic to nuts",
+        "Make a note that the filter was changed today." to "pin The filter was changed today",
+        "Do you remember that day at the beach?" to null, "Remember that time we went to Paris?" to null,
+        "Hey vox, what did Maria say about the trip?" to null, "Hey vox, remember when we went to Paris?" to null,
+        "I remember that movie." to null, "Remember this one?" to null))
+        same("\"$said\"", MemoryNotes.kept(said)?.let { it.kind + " " + it.text }, kept)
+
+    same("the same promise twice", MemoryNotes.same("Call the plumber tomorrow", "I'll call the plumber about the sink"), true)
+    same("two promises", MemoryNotes.same("Call the plumber", "Call the school"), false)
+    same("numbers", MemoryNotes.numbers("forty-two thousand for the hall, three hundred and five chairs, 1,200, 6k").containsAll(listOf(42000L, 305L, 1200L, 6000L)), true)
+    same("a search", MemoryNotes.fit(MemoryNotes.words("concert date"), "Nora's winter concert is on December 17"), 0.5)
+}
+
+fun main(args: Array<String>) {
+    when (args.getOrNull(0)) {
+        "prompts" -> {
+            val dir = File(args[2]).apply { mkdirs() }
+            File(dir, "system.txt").writeText(MemoryNotes.SYSTEM)
+            for (t in talks(File(args[1]))) File(dir, t.name.replace(' ', '_') + ".txt").writeText(MemoryNotes.prompt(t.lines))
+        }
+        "check" -> {
+            var right = 0
+            var all = 0
+            println("| talk | right | title | missing or wrong |\n|---|---|---|---|")
+            for (t in talks(File(args[1]))) {
+                val f = File(args[2], t.name.replace(' ', '_') + ".txt")
+                val n = if (f.exists()) MemoryNotes.read(f.readText(), t.lines, ME) else null
+                val bad = if (n == null) t.want else missing(t.want, n)
+                right += t.want.size - bad.size
+                all += t.want.size
+                println("| ${t.name} | ${t.want.size - bad.size}/${t.want.size} | ${n?.title ?: "no notes"} | ${bad.joinToString("; ")} |")
+            }
+            println("\n${args.getOrElse(3) { "" }}: $right of $all right")
+            if (right * 10 < all * 6) kotlin.system.exitProcess(1)
+        }
+        else -> {
+            rules(File(args.getOrElse(0) { "tools/memory_talks.txt" }))
+            println(if (failed == 0) "memory notes: all right" else "memory notes: $failed failed")
+            if (failed > 0) kotlin.system.exitProcess(1)
+        }
+    }
+}

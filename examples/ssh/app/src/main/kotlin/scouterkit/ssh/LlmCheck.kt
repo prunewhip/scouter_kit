@@ -15,8 +15,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 // The on-phone language models checked on this phone. Each downloaded one (and each GGUF file put in the app's
 // files folder llm-test/, to try other models or quantizations) does Vox's own jobs, with Vox's own prompts, on one
 // made-up meeting whose facts are known: catching up, questions about the meeting, one its lines cannot answer, a
-// question across days, and the meeting's notes. Each answer is scored on those facts (the notes on their sections
-// too), with the model's load time, memory, reading and writing speed, on the CPU or the GPU. Started from the AI
+// question across days, the meeting's notes, and the memory's notes about it (MemoryNotes). Each answer is scored on those
+// facts (the notes on their sections too), with the model's load time, memory, reading and writing speed, on the CPU or the GPU. Started from the AI
 // models page, or over adb (the service's dump; nothing exported):
 //   adb shell dumpsys activity service <app>/scouterkit.ssh.ScouterService llm start [meeting|mine|all] [cpu|gpu|both] [names...]
 //   ... llm status | llm stop | llm report
@@ -130,6 +130,14 @@ object LlmCheck {
                 Want("Dev: contract by Friday", listOf("friday")), Want("Maria books the hall", listOf("book")),
                 Want("You: press list", listOf("press list")), Want("Dev: the banner", listOf("banner")),
                 Want("open: the music", listOf("music")))),
+            Job("memory", MemoryNotes.SYSTEM, "Conversation, Tuesday, November 24:\n" +
+                MEETING.withIndex().joinToString("\n") { (i, l) -> "${i + 1} [${l.first}] ${l.second}: ${l.third}" },
+                { if (it) 2500 else 700 }, listOf(
+                    Want("TITLE section", listOf("title:")), Want("GIST section", listOf("gist:")),
+                    Want("PROMISES section", listOf("promises:")), Want("the lines' numbers", listOf("#")),
+                    Want("Dev: contract by Friday", listOf("friday")), Want("You: press list", listOf("press list")),
+                    Want("Maria: the hall", listOf("riverside")), Want("decided March 17", listOf("march 17", "17 march")),
+                    Want("decided the blue logo", listOf("blue")))),
         )
     }
 

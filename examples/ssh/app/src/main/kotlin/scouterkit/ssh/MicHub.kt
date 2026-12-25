@@ -108,8 +108,9 @@ object MicHub {
         val ch = AudioFormat.CHANNEL_IN_MONO
         val want = Settings(context).listenSource
         val src = if (want == "raw" && !hasRaw(context)) MediaRecorder.AudioSource.VOICE_RECOGNITION else sourceOf(want)
+        // 4 s of room (4 bytes a sample): a busy phone that keeps the reader waiting loses no words.
         val r = runCatching {
-            AudioRecord(src, RATE, ch, fmt, maxOf(AudioRecord.getMinBufferSize(RATE, ch, fmt), RATE * 4))
+            AudioRecord(src, RATE, ch, fmt, maxOf(AudioRecord.getMinBufferSize(RATE, ch, fmt), RATE * 4 * 4))
         }.getOrNull() ?: return null to "the phone's microphone did not start"
         if (r.state != AudioRecord.STATE_INITIALIZED) {
             r.release()

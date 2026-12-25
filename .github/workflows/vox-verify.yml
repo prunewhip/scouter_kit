@@ -1,7 +1,8 @@
 # Vox checks that need no phone: every model file the app downloads still matches its pin (weekly as well), and the
 # speech pipeline measured on public recordings (examples/ssh/tools/speech_eval.py): the words (WER) of each
 # candidate Parakeet, and who spoke (DER, purity, the enrolled person's precision) for each voiceprint model and
-# sherpa-onnx version. The report is the run's summary and the artifact vox-speech-report. Runs on the branch
+# sherpa-onnx version; and the memory's notes (MemoryNotes.kt) as the app's language models write them on made-up talks
+# with known facts. The report is the run's summary and the artifact vox-speech-report. Runs on the branch
 # vox-verify, by hand (Actions > Vox verify), and the pin check every Monday.
 name: Vox verify
 
@@ -14,6 +15,8 @@ on:
       - "examples/ssh/app/src/main/kotlin/scouterkit/ssh/Listen.kt"
       - "examples/ssh/app/src/main/kotlin/scouterkit/ssh/Speakers.kt"
       - "examples/ssh/app/src/main/kotlin/scouterkit/ssh/Turns.kt"
+      - "examples/ssh/app/src/main/kotlin/scouterkit/ssh/Level.kt"
+      - "examples/ssh/app/src/main/kotlin/scouterkit/ssh/MemoryNotes.kt"
       - ".github/workflows/vox-verify.yml"
   workflow_dispatch:
     inputs:
@@ -56,6 +59,55 @@ jobs:
       - name: The pure parts of the measurement (WER, DER, the identifier ported from Speakers.kt, Turns' rules)
         run: python3 -I examples/ssh/tools/speech_eval.py selftest
 
+  notes:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include: # the files as Llm.kt pins them
+          - name: LFM2.5-1.2B
+            url: https://huggingface.co/LiquidAI/LFM2.5-1.2B-Instruct-GGUF/resolve/8ed288026e23958ad9dfa92d53ed773a8eee7125/LFM2.5-1.2B-Instruct-QAD-Q4_0.gguf
+            sha: bb741ebb106d543e9de114b843a3d3d73d51c74b5801e69da2abde821a0cb3e1
+            ctx: 8192
+            think: ""
+          - name: LFM2.5-2.6B
+            url: https://huggingface.co/LiquidAI/LFM2.5-2.6B-GGUF/resolve/e7caca5d835a3901a8e0d63e94009429bafafdfc/LFM2.5-2.6B-QAD-Q4_0.gguf
+            sha: a247afd6414918eac8e520a9e6137dc271235461ecbe1180462221d5b8d40b03
+            ctx: 16384
+            think: no-think
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: examples/ssh
+      - name: The model runner (llama.cpp as the app has it, checked by SHA-256)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build > /dev/null
+          examples/ssh/native/third_party/fetch_llama.sh "$RUNNER_TEMP/llama"
+          cmake -S examples/ssh/tools/llm_run -B "$RUNNER_TEMP/run" -G Ninja -DCMAKE_BUILD_TYPE=Release -DLLAMA_DIR="$RUNNER_TEMP/llama/llama.cpp" > /dev/null
+          cmake --build "$RUNNER_TEMP/run" --target llm_run
+      - name: The model (pinned, SHA-256)
+        run: |
+          curl -sSfL --retry 4 -o "$RUNNER_TEMP/model.gguf" "${{ matrix.url }}"
+          echo "${{ matrix.sha }}  $RUNNER_TEMP/model.gguf" | sha256sum -c
+      - name: Its notes on the made-up talks, read and scored as the app does
+        working-directory: examples/ssh
+        run: |
+          kotlinc app/src/main/kotlin/scouterkit/ssh/MemoryNotes.kt tools/MemoryTest.kt -include-runtime -d "$RUNNER_TEMP/m.jar"
+          java -jar "$RUNNER_TEMP/m.jar" prompts tools/memory_talks.txt "$RUNNER_TEMP/prompts"
+          "$RUNNER_TEMP/run/llm_run" "$RUNNER_TEMP/model.gguf" "$RUNNER_TEMP/prompts" "$RUNNER_TEMP/answers" ${{ matrix.ctx }} ${{ matrix.think }}
+          ok=0
+          java -jar "$RUNNER_TEMP/m.jar" check tools/memory_talks.txt "$RUNNER_TEMP/answers" "${{ matrix.name }}" > "$RUNNER_TEMP/answers/report.md" || ok=1
+          cat "$RUNNER_TEMP/answers/report.md"
+          { echo "## Memory notes by ${{ matrix.name }}"; cat "$RUNNER_TEMP/answers/report.md"; } >> "$GITHUB_STEP_SUMMARY"
+          exit $ok
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: notes-${{ matrix.name }}
+          path: ${{ runner.temp }}/answers
+
   asr:
     if: github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.speech)
     needs: selftest
@@ -81,7 +133,10 @@ jobs:
       - name: Data and model (pinned, SHA-256)
         run: python3 -I examples/ssh/tools/speech_eval.py fetch --dir "$RUNNER_TEMP/eval" --data asr --models silero,${{ matrix.model }}
       - name: Words
-        run: python3 -I examples/ssh/tools/speech_eval.py asr --dir "$RUNNER_TEMP/eval" --model ${{ matrix.model }} --n 120
+        # The app's own model also as Vox heard up to 1.53, to compare.
+        run: >
+          python3 -I examples/ssh/tools/speech_eval.py asr --dir "$RUNNER_TEMP/eval" --model ${{ matrix.model }} --n 120
+          --modes ${{ matrix.model == 'parakeet-v2-app' && 'direct,listen,before' || 'direct,listen' }}
       - uses: actions/upload-artifact@v4
         with:
           name: result-asr-${{ matrix.model }}

@@ -588,6 +588,8 @@ class Settings(context: Context) {
     var listenSplit: Boolean by Flag("listen_split", true) // cut lines where the speaker changes (Turns.kt)
     var llmGpu: Boolean by Flag("llm_gpu", true) // the language models on the GPU when the build and phone have one
     var listenMeetingsAuto: Boolean by Flag("listen_meetings_auto", true) // calendar events with people start meetings
+    var memoryOn: Boolean by Flag("memory_on", true) // conversations written up while the phone rests (Memory.kt)
+    var memoryAll: Boolean by Flag("memory_all", false) // those of more than two weeks ago too
 
     private inner class Flag(val key: String, val default: Boolean) {
         operator fun getValue(owner: Any, p: Any): Boolean = prefs.getBoolean(key, default)

@@ -10,14 +10,16 @@ import java.util.Locale
 // Answering from more transcript than a model can read at once. The lines a question needs (a time's lines, or the
 // ones search finds with the lines around them) go to the model whole when they fit; otherwise in parts: the quick
 // model takes notes from each part ("map"), the notes are combined (again in parts when they are still too long),
-// and the answer is written from the notes. A check pass can then read the answer against the evidence and say what
-// it changed. Each step reports how far along it is and about how long is left, from the speeds measured on this
+// and the answer is written from the notes. What the memory has written up already (Memory.kt) stands in for the lines of a
+// long stretch, and is read along with the lines found for anything else; Deep reads every line itself. A check pass can
+// then read the answer against the evidence and say what it changed. Each step reports how far along it is and about how long is left, from the speeds measured on this
 // phone (Llm.speed). Vox holds the phone meanwhile (Llm.hold): Listen's audio waits and is written down after.
 object Think {
     class Scope(val key: String, val label: String)
     class Step(val label: String, val fraction: Float, val etaMs: Long, val part: Int, val parts: Int)
+    // chapters: how many of the memory's chapters were read along with the lines (or in place of theirs).
     class Result(val answer: String, val feedback: String, val notes: List<String>, val lines: Int, val parts: Int,
-                 val model: String, val ms: Long, val evidence: String, val stopped: Boolean)
+                 val model: String, val ms: Long, val evidence: String, val stopped: Boolean, val chapters: Int = 0)
 
     val SCOPES = listOf(Scope("auto", "Auto"), Scope("today", "Today"), Scope("yesterday", "Yesterday"), Scope("week", "This week"),
         Scope("lastweek", "Last week"), Scope("month", "This month"), Scope("all", "All time"))
@@ -81,6 +83,10 @@ object Think {
         "Everything is supported.). ANSWER: the corrected answer (the draft unchanged if nothing was wrong). Use only " +
         "the evidence."
 
+    // Characters of transcript from which a question about a whole stretch reads the memory's notes in place of the lines
+    // (under it the lines themselves take seconds, and nothing is left out).
+    private const val NOTES_FROM = 8000
+
     // Characters for about n tokens (transcript text runs about 3.3 characters a token; a little margin).
     private fun chars(tokens: Int) = tokens * 3
     private fun tokens(chars: Int) = chars / 3 + 1
@@ -124,6 +130,7 @@ object Think {
             val named = db.personList().map { it.first }.toSet()
             val chosen = who(c, named)
             fun keep(l: ListenDb.Line) = (if (l.person in named) l.person else OTHERS) in chosen
+            val theirs = { ids: Set<String> -> ids.ifEmpty { setOf("") }.any { (if (it in named) it else OTHERS) in chosen } }
             // The model's room: its context less the instructions, the chat so far and the answer.
             val past = history.takeLast(3).joinToString("\n") { (q, a) -> "Q: $q\nA: ${a.take(600)}" }
             val answerTokens = if (writer.thinks) 1500 else 600
@@ -131,7 +138,7 @@ object Think {
             val finalBudget = chars(writer.ctx - answerTokens - tokens(past.length) - 500).coerceAtLeast(3000)
             val partBudget = chars(quick.ctx - 300 - 400).coerceAtLeast(3000)
             // The lines.
-            val pool: List<ListenDb.Line> = run {
+            var pool: List<ListenDb.Line> = run {
                 val inSpan = span?.let { s -> db.between(s.first, s.second).filter { keep(it) }.takeLast(60_000) }
                 when {
                     inSpan != null && (isBroad || inSpan.sumOf { it.text.length + 30 } <= finalBudget) -> inSpan
@@ -144,10 +151,24 @@ object Think {
                     else -> context(db, Search.find(c, question, 60).map { it.line }.filter { keep(it) }).filter { keep(it) }
                 }
             }.sortedBy { it.start }
-            if (pool.isEmpty()) return@hold Result("Nothing in the transcript matches that" + (if (span != null) " in that time" else "") +
+            // The memory's part: a stretch that takes long to read whole is read as it was written up (its lines only where
+            // it is not yet); for one thing asked, the chapters that match; and what is still open, when that is asked.
+            val open = Memory.openFor(c, question, theirs)
+            val from = span ?: (ListenDb.dayStart(System.currentTimeMillis()) to Long.MAX_VALUE)
+            val memory: List<Pair<Long, String>> = when {
+                deep -> emptyList()
+                !isBroad -> Memory.rowsFor(c, question, span, theirs)
+                pool.sumOf { it.text.length + 30 } < NOTES_FROM -> emptyList()
+                else -> Memory.page(c, from.first, from.second, theirs).let { page ->
+                    pool = pool.filter { it.conv !in page.convs }
+                    page.rows
+                }
+            }
+            if (pool.isEmpty() && memory.isEmpty() && open.isEmpty()) return@hold Result(
+                "Nothing in the transcript matches that" + (if (span != null) " in that time" else "") +
                 (if (chosen.size <= named.size) " from the people chosen (Who)" else "") + ".", "", emptyList(), 0, 0, writer.name,
                 System.currentTimeMillis() - t0, "", false)
-            val rows = pool.map { row(it) }
+            val rows = open + (memory + pool.map { it.start to row(it) }).sortedBy { it.first }.map { it.second }
             val now = SimpleDateFormat("EEEE, MMMM d, yyyy h:mm a", Locale.US).format(Date())
             val head = (if (past.isNotEmpty()) "Earlier in this chat:\n$past\n\n" else "") + "Now: $now\n\n"
             var evidence: String
@@ -226,7 +247,11 @@ object Think {
             if (cancelled) return@hold Result("Stopped.", "", notes, pool.size, parts, writer.name, System.currentTimeMillis() - t0, evidence, true)
             if (parts == 1) onStep(Step("Writing the answer", 0.1f, Llm.estimateMs(c, writer, tokens(evidence.length) + 400, expect), 1, 1))
             working = writer
-            val label = if (parts == 1) "Transcript lines (${pool.size}):" else "Notes taken from ${pool.size} transcript lines in $parts parts:"
+            val label = when {
+                parts > 1 -> "Notes taken from ${rows.size} transcript lines and earlier notes in $parts parts:"
+                memory.isEmpty() && open.isEmpty() -> "Transcript lines (${pool.size}):"
+                else -> "Notes written about the conversations, and transcript lines:"
+            }
             var answer = Llm.chat(c, writer, ANSWER, "$head$label\n$evidence\n\nQuestion: $question", maxTokens = answerTokens,
                 onText = onText) ?: "The model could not answer (the request was too long)."
             if (answer.isBlank()) answer = if (cancelled) "Stopped." else
@@ -249,9 +274,9 @@ object Think {
                 }
             }
             working = null
-            Log.i(ScouterService.TAG, "think: ${pool.size} lines (who: ${chosen.size} of ${named.size + 1}), $parts parts, " +
-                "${System.currentTimeMillis() - t0} ms")
-            Result(answer, feedback, notes, pool.size, parts, writer.name, System.currentTimeMillis() - t0, evidence, cancelled)
+            Log.i(ScouterService.TAG, "think: ${pool.size} lines (who: ${chosen.size} of ${named.size + 1}), ${memory.size} chapters, " +
+                "${open.size} open, $parts parts, ${System.currentTimeMillis() - t0} ms")
+            Result(answer, feedback, notes, pool.size, parts, writer.name, System.currentTimeMillis() - t0, evidence, cancelled, memory.size)
         }
     }
 

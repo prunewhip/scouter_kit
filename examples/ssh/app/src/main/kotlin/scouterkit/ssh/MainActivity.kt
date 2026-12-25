@@ -463,7 +463,8 @@ class MainActivity : Activity() {
         carApp = RoundAction(this, "car", "Car") { goTo(3) { carState } }
         copilotApp = RoundAction(this, "spark", "Copilot") { startActivity(Intent(this, CopilotActivity::class.java)) }
         talkApp = RoundAction(this, "terminal", "Talk") { ScouterService.send(this, ScouterService.ACTION_VOICE, "mode" to "voicemode") }
-        val apps = listOf(listenApp, RoundAction(this, "chat", "Ask") { selectTab(ASK_TAB) },
+        val apps = listOf(listenApp, RoundAction(this, "bookmark", "Memory") { listen("memory") },
+            RoundAction(this, "chat", "Ask") { selectTab(ASK_TAB) },
             RoundAction(this, "headphones", "Podcasts") { startActivity(Intent(this, PodcastActivity::class.java)) }, carApp,
             RoundAction(this, "bolt", "Learn") { startActivity(Intent(this, LearnActivity::class.java)) },
             RoundAction(this, "captions", "Captions") {
@@ -2163,13 +2164,19 @@ class MainActivity : Activity() {
         if (intent.getStringExtra("open") == "encrypt") intent.getStringExtra("address")?.let { encrypt(it) }
         // The emulated flavour: --ei pitch 30 tilts both emulated arms' heads.
         if (intent.hasExtra("pitch")) for (arm in 0..1) Native.emulatedProperty(arm, Native.PROP_PITCH, intent.getIntExtra("pitch", 0))
-        // The screens one by one for tools/tour.sh: --ei tab N shows that page, --es open settings (tv, podcasts) that
-        // screen.
+        // The screens one by one for tools/tour.sh: --ei tab N shows that page, --es open settings (tv, podcasts, memory) that
+        // screen; memory takes --ez write true (write the conversations up, with the tour's answers) and --el conv ID.
         if (intent.hasExtra("tab")) selectTab(intent.getIntExtra("tab", 0), animate = false)
         when (intent.getStringExtra("open")) {
             "settings" -> startActivity(Intent(this, SettingsActivity::class.java))
             "tv" -> startActivity(Intent(this, TvActivity::class.java))
             "podcasts" -> startActivity(Intent(this, PodcastActivity::class.java))
+            "memory" -> {
+                Memory.standIn(this)
+                if (intent.getBooleanExtra("write", false)) Memory.start(this, true)
+                startActivity(Intent(this, ListenActivity::class.java).putExtra(ListenActivity.EXTRA_TAB, "memory")
+                    .putExtra(ListenActivity.EXTRA_CONV, intent.getLongExtra("conv", 0L)))
+            }
         }
     }
 
