@@ -17,6 +17,7 @@ adb install -r -g "$APK" > "$OUT/install.txt" 2>&1 || { cat "$OUT/install.txt"; 
 for k in window_animation_scale transition_animation_scale animator_duration_scale; do adb shell settings put global "$k" 0; done
 # An emulator's starved launcher does not put "isn't responding" over the app, where it takes the taps meant for it.
 [ "$(adb shell getprop ro.boot.qemu | tr -d '\r')" = 1 ] && adb shell settings put global hide_error_dialogs 1
+adb logcat -G 16M # the checks at the end read all of it
 adb logcat -c
 size=$(adb shell wm size | tr -d '\r' | sed -n 's/.*: \([0-9]*x[0-9]*\)$/\1/p' | sed -n '$p')
 W=${size%x*}
@@ -66,11 +67,17 @@ scroll
 shot 17-memory-d-page 1
 adb shell input keyevent KEYCODE_BACK
 open_ --es open memory
-sleep 2
-tap 40 15
+# Until the search takes the tap: while its window is still coming, a slow emulator drops it.
+for _ in 1 2 3 4 5 6 7 8; do
+  sleep 2
+  tap 40 15
+  sleep 1
+  adb logcat -d | grep -q "showSoftInput() view=android.widget.EditText" && break
+done
 adb shell input text plumber
 adb shell input keyevent KEYCODE_ENTER
-shot 17-memory-e-search 4
+until_log "memory: found" 20
+shot 17-memory-e-search 3
 adb shell input keyevent KEYCODE_BACK
 adb shell input keyevent KEYCODE_BACK
 open_ --es open memory --el conv 1
@@ -116,16 +123,17 @@ if [ -n "${KIRI_EAR:-}" ] && until_log "kiri: the ear is ready" 90; then
   adb shell am start -W -n "$KIRI" --es wheel next > /dev/null
   until_log "listens for wait/0, time 2" 20
   # From here on the test presses Next itself. A piece asked for and said wrong: the answer is told; then half of the phrase, and its other
-  # half. The model is slow under the ARM translation: up to a minute and a half for each.
+  # half. The model is slow under the ARM translation: up to four minutes for an answer. So answers are read whole here, never
+  # while they are said: one such reading outlasts the 24 s the show listens, and only the first half second would be graded.
   adb shell am start -W -n "$KIRI" --es say wrong > /dev/null
-  until_log "said wait/0 .*not yet, try 1" 200 && shot 16-kiri-e-wrong 1
+  until_log "said wait/0 .*not yet, try 1" 400 && shot 16-kiri-e-wrong 1
   until_log "tells wait/0 (told)" 60 && shot 16-kiri-e-told 4
   adb shell am start -W -n "$KIRI" --es say half > /dev/null
-  until_log "said wait .*close, try 1" 200 && shot 16-kiri-e-half 3
+  until_log "said wait .*close, try 1" 300 && shot 16-kiri-e-half 3
   until_log "done with wait after 2" 400 && shot 16-kiri-e-whole 3
   # The lesson's quiz: four questions, all right; then the grade.
   adb shell am start -W -n "$KIRI" --es say exam > /dev/null
-  until_log "the quiz: knows [34] of 4" 900 && shot 16-kiri-e-grade 5
+  until_log "the quiz: knows [34] of 4" 1200 && shot 16-kiri-e-grade 5
 fi
 # the rest of the lesson, without stopping at the bells
 adb shell am start -W -n "$KIRI" --es say "''" --es waits no > /dev/null
@@ -171,8 +179,8 @@ shot 16-kiri-g-paused 1
 adb shell am start -W -n "$KIRI" --es say quiz --es waits yes --es pace fast --ei quiz 2 > /dev/null
 shot 16-kiri-i-quiz-a 12
 if [ -n "${KIRI_EAR:-}" ]; then
-  until_log "gives up" 200 && shot 16-kiri-i-quiz-lost 1
-  until_log "finished: The big quiz" 900
+  until_log "gives up" 400 && shot 16-kiri-i-quiz-lost 1
+  until_log "finished: The big quiz" 1200
   shot 16-kiri-i-quiz-b 4
   shot 16-kiri-i-quiz-c 4
   shot 16-kiri-i-quiz-d 40
@@ -190,7 +198,7 @@ adb shell input keyevent KEYCODE_BACK
 adb shell am start -W -n "$KIRI" --es say right --es waits yes --es pace fast --ei story 0 > /dev/null
 shot 16-kiri-k-story 12
 if [ -n "${KIRI_EAR:-}" ]; then
-  until_log "finished: Story" 500 && shot 16-kiri-k-story-end 2
+  until_log "finished: Story" 1200 && shot 16-kiri-k-story-end 2
 fi
 adb shell am start -W -n "$KIRI" --ei test 0 > /dev/null
 shot 16-kiri-l-test 12
@@ -223,12 +231,14 @@ if [ -n "${KIRI_EAR:-}" ]; then
   adb shell am start -W -n "$KIRI" --es say right --es waits yes --es free yes --es pace fast --ei lesson 0 > /dev/null
   until_log "hands-free for wait/0" 120 && shot 16-kiri-n-free 2
   # the first answer was judged once the bell after it opens the ear too
-  for _ in $(seq 240); do [ "$(adb logcat -d -s scouter | grep -c "kiri: hands-free for")" -ge 2 ] && echo "hands-free: on to the next bell" && break; sleep 1; done
+  for _ in $(seq 400); do [ "$(adb logcat -d -s scouter | grep -c "kiri: hands-free for")" -ge 2 ] && echo "hands-free: on to the next bell" && break; sleep 1; done
   adb shell am start -W -n "$KIRI" --es free no > /dev/null
   adb shell input keyevent KEYCODE_MEDIA_PAUSE
 fi
-adb shell am start -W -n "$KIRI" --es pace slow --ez play true > /dev/null
+# Slowly, and checked while it is being said (a warning only, see below).
+adb shell am start -W -n "$KIRI" --es say live --es pace slow --ez play true > /dev/null
 shot 16-kiri-j-slow 10
+[ -z "${KIRI_EAR:-}" ] || until_log "kiri: so far wait" 40 > /dev/null
 adb shell input keyevent KEYCODE_MEDIA_PAUSE
 open_ --ei tab 5
 shot 16-kiri-h-tab 3
@@ -255,6 +265,7 @@ fi
 # The memory: the old database was taken over whole, and everything in it written up.
 for f in listen.db listen.db-wal; do adb exec-out run-as "$PKG" cat "databases/$f" > "$OUT/memory/$f" 2> /dev/null; done
 python3 "$HERE/memory_db.py" check "$OUT/memory/listen.db" "$OUT/memory/before.db" || { grep "memory" "$OUT/vox.txt"; exit 5; }
+grep -q "memory: found [1-9][0-9]* notes, [1-9][0-9]* lines" "$OUT/vox.txt" || { echo "the search for the plumber found nothing, or was never made"; grep "memory" "$OUT/vox.txt"; exit 5; }
 # The grades: the wrong line twice (one more try, then on), then the right one.
 if [ -n "${KIRI_EAR:-}" ]; then
   for want in "the buttons can be heard" "waits for wait/0 (2)" "listens for wait/0, time 1" "listens for wait/0, time 2" "said wait/0 .*not yet, try 1" "tells wait/0 (told), +0" "said wait .*close, try 1" "done with wait after 2" "on to lesson 2, from the middle of 1" "on to lesson 3, from the middle of 2" "gives up, try 1" "(given), +0" "wait/0 is tricky: 2 more" "drive 1 finished" "the pace is 1.35" "the quiz: knows [34] of 4" "the quiz: knows [0-9] of [0-9]" "Test 1: The front desk\", .* 0 missing" "Lesson 18: Wait a sec\", .* 0 missing" "suggests lesson 1 again" "Story: The cat and the fish\", .* 0 missing" "done with [a-z]* after 1.*" "finished: Story" "Sing-along: all your songs\", .* 0 missing" "song [2-9] of" "hands-free for wait/0" "the car shows: .*Press Next, then say it" "the pace is 0.9"; do

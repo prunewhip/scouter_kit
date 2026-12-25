@@ -535,7 +535,7 @@ object KiriPlayer {
     private val rings = ArrayList<KiriDrive.Ring>() // the pieces heard so far, while it is still being sung
     val landed get() = rings.map { it.piece }
     var testPress = true // and Next is pressed by itself
-    var testLive = false // a debug build's test: check while it is being said, however slow the phone is
+    var testLive = false // a debug build's test: check while it is being said, however slow the phone is; else its answers are only read whole
     private var coming: String? = null // what went wrong before and is asked again now
     private var held = false // it was asked with a bell, and waits for this answer
     private var nth = 0 // how often the bell was followed by nothing
@@ -703,7 +703,7 @@ object KiriPlayer {
             belled = if (free) it else -1.0
             swap(KiriDrive.listening(h, a, aim, false, it, it, rings, belled), it)
         }
-        val l = VoiceListener(e.also { it.always = testLive }, true, false, onPartial = { t -> main.post { soFar(my, t) } },
+        val l = VoiceListener(e.also { it.live = if (testMic == null) null else testLive }, true, false, onPartial = { t -> main.post { soFar(my, t) } },
             onPhrase = { t ->
                 val s = max(e.seconds - VoiceListener.AROUND, 0.1)
                 val c = e.curve

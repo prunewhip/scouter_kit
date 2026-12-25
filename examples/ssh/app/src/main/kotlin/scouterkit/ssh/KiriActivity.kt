@@ -20,7 +20,7 @@ class KiriActivity : Activity() {
         private const val FREE = "free" // a debug build: yes or no, hands-free
         private const val SING = "sing" // a debug build: the sing-along, over so many lessons
         private const val PACE = "pace" // a debug build: slow, easy, normal or fast
-        private const val SAY = "say" // a debug build: what its microphone hears from now on: "right", "wrong", "half", "quiz" (does not know the first one, knows half of the next whole phrase), or "" for the real one
+        private const val SAY = "say" // a debug build: what its microphone hears from now on: "right", "wrong", "half", "quiz" (does not know the first one, knows half of the next whole phrase), "live" (right, and checked while it is being said), or "" for the real one
     }
 
     private lateinit var page: KiriPage
@@ -50,7 +50,7 @@ class KiriActivity : Activity() {
                 testLine(c, show, mode, now)
             })
             if (how == "wrong" || how == "half") KiriPlayer.testTurn(how == "half")
-            KiriPlayer.testLive = how == "end" || how == "exam"
+            KiriPlayer.testLive = how == "live"
             if (how == "end") KiriPlayer.testEnd()
             if (how == "exam") KiriPlayer.testQuiz()
         }

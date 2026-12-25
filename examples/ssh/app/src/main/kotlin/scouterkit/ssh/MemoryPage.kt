@@ -498,6 +498,7 @@ class MemoryPage(private val a: Activity, private val models: () -> Unit,
             val notes = runCatching { Memory.find(a, q, 10) }.getOrDefault(emptyList())
             val items = db.memosOf(notes.mapNotNull { it.moment }).groupBy { it.moment }
             val lines = runCatching { Search.find(a, q, 40) }.getOrDefault(emptyList())
+            Log.i(ScouterService.TAG, "memory: found ${notes.size} notes, ${lines.size} lines")
             main.post {
                 if (query != q) return@post
                 found.removeAllViews()
