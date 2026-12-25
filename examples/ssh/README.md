@@ -520,7 +520,7 @@ with the app in the back.
   back at 30 dB a second); a second, keener detector gives the beginnings and the soft replies the first missed, each
   moment written once, a quiet phrase only when it holds two real words. What is kept is the audio as recorded; before
   Parakeet reads it, very soft speech and the soft end of a phrase that began loud are brought up, and clear speech read
-  as nothing is read once more, louder. Sensitivity, boost, end pause and the microphone source are settings; the
+  as nothing is read again, as recorded and then louder. Sensitivity, boost, end pause and the microphone source are settings; the
   quiet-voice check has someone read ten sentences (near / far), scores heard and words right, and replays the
   recording at other settings to suggest ones that pass. Thermal status severe pauses reading (the audio waits). On
   the glasses: hub **L** or **Alt+E** while it is on opens VOX//LISTEN (O on / off, P pause 15 min, arrows earlier

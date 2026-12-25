@@ -118,6 +118,29 @@ private fun rules(file: File) {
     same("times said", MemoryNotes.read("TITLE: Times\nFACTS:\n- Dinner is at 6:30 PM #1\n- Dinner may be at 7:45 PM #1\n- The bus leaves at 12:00 #2\n" +
         "- The train leaves at 9:50 #2\n- Then 7:25 PM #3", clock, ME)!!.items.map { it.text }, listOf("Dinner is at 6:30 PM", "Dinner may be at 7:45 PM",
         "The bus leaves at 12:00", "The train leaves at 9:40, the bus at noon.", "Then 7:25 PM"))
+    // What is told about someone is no promise; what they were asked and said yes to is.
+    fun notes(answer: String, vararg said: Pair<String, String>) = MemoryNotes.read(answer, said.mapIndexed { i, (who, text) ->
+        Said(i + 1L, at("2026-12-24", 10, 0, i * 5), at("2026-12-24", 10, 0, i * 5) + 4000, if (who == "You") ME else who, who, text) }, ME)!!
+    fun items(n: MemoryNotes.Notes) = n.items.map { "${it.kind} ${it.who}: ${it.text}" }
+    same("told about someone", items(notes("TITLE: The party\nFACTS:\n- Sam will be at the party on Friday #2", "You" to "Are we all set for the party?",
+        "Maria" to "Sam will be at the party on Friday.", "Sam" to "Yes, I'm looking forward to it.", "You" to "Great.")),
+        listOf("fact : Sam will be at the party on Friday"))
+    same("a need is no promise", items(notes("TITLE: The car\nFACTS:\n- You are going to need a new battery #2", "You" to "The car is slow to start.",
+        "Voice 15" to "You're going to need a new battery.", "You" to "Okay, how much is that?", "Voice 15" to "A hundred and sixty dollars.")),
+        listOf("fact : You are going to need a new battery"))
+    same("asked and agreed", items(notes("TITLE: The ladder\nDECISIONS:\n- Sam will bring the ladder tomorrow #1", "You" to "Sam, can you bring the ladder tomorrow?",
+        "Sam" to "Sure.", "You" to "Thanks.", "Sam" to "No problem.")), listOf("promise Sam: Bring the ladder tomorrow"))
+    // The form said twice, what was left open, and a guess at who the user is.
+    val guess = notes("TITLE:TITLE: Dental appointment\nGIST: User Nora moved her appointment. The user is Nora.\nPROMISES:\n" +
+        "- - you will bring new insurance card (by when? not specified)\n- - None specified\nFACTS:\n- The user is Nora (daughter's name mentioned) #2",
+        "Voice 12" to "Northside Dental, this is Karen.", "You" to "It's under the name Nora, she's my daughter.",
+        "Voice 12" to "Just bring the new insurance card.", "You" to "I'll bring it.")
+    same("one heading", guess.title, "Dental appointment")
+    same("the user has no name", guess.gist, "You moved her appointment.")
+    same("nothing left open", items(guess), listOf("promise $ME: Bring new insurance card", "fact : It's under the name Nora, she's my daughter."))
+    val calendar = notes("TITLE: The concert\nPROMISES:\n- You: Put the concert date (December 30) on your calendar #2", "Sam" to "The concert is on December 30.",
+        "You" to "Okay, December 30. I'll put it on the calendar.", "Sam" to "Good.").items.first()
+    same("a day in passing", calendar.text to calendar.due, "Put the concert date (December 30) on your calendar" to 0L)
 
     // What is worth writing up: people with a name, and those they talk with.
     val kitchen = by.getValue("kitchen").lines

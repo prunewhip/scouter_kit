@@ -108,8 +108,10 @@ object MemoryNotes {
     private val HEAD = Regex("^(TITLE|GIST|SUMMARY|PROMISES?|ACTION ITEMS?|DECISIONS?|FACTS?)\\s*(?::\\s*(.*))?$", RegexOption.IGNORE_CASE)
     private val BULLET = Regex("^(?:(?:[-*•–—]+|\\d{1,2}[.)])\\s+)+")
     private val LABEL = Regex("^(?:the )?(?:fact|decision|promise)s?\\s*#?\\d*\\s*[.:)\\-–]\\s+", RegexOption.IGNORE_CASE) // "the fact 1: ..."
-    private val NONE = Regex("^\\W*(?:none|nothing|n/?a|no (?:promises|decisions|facts))(?: (?:were |was )?(?:made|said|stated|given|mentioned|noted))?\\W*$",
-        RegexOption.IGNORE_CASE)
+    private val NONE = Regex("^\\W*(?:none|nothing|n/?a|no (?:[a-z]+ ){0,2}(?:promises|decisions|facts|steps))(?: (?:were |was )?(?:made|said|stated|" +
+        "given|mentioned|noted|specified|finali[sz]ed|confirmed|recorded))?\\W*$", RegexOption.IGNORE_CASE)
+    private val UNSAID = Regex("\\s*[\\[(][^\\[\\]()]*\\b(?:not (?:specified|said|stated|mentioned|given|clear)|unspecified|unknown|by when|" +
+        "no (?:date|day|time|deadline))\\b[^\\[\\]()]*[\\])]", RegexOption.IGNORE_CASE) // "(by when? not specified)"
 
     // The model's answer, checked against the lines it was given. me: the user's own id; named: whose promises are kept in
     // any case (empty: everyone's). Null: nothing in it to keep.
@@ -124,6 +126,7 @@ object MemoryNotes {
             if (h != null) {
                 part = h.groupValues[1].uppercase(Locale.US).take(4)
                 t = h.groupValues[2].trim()
+                while (t.startsWith(h.groupValues[1] + ":", ignoreCase = true)) t = t.substring(h.groupValues[1].length + 1).trim() // "TITLE: TITLE: ..."
                 if (part == "TITL" && title.isNotEmpty()) break // it begins all over again
             }
             if (t.isEmpty()) continue
@@ -145,7 +148,8 @@ object MemoryNotes {
             if (items.any { (i.kind == FACT || (it.kind == i.kind && it.who == i.who)) && same(it.text, i.text) }) continue
             items += i
         }
-        val g = you(gist.joinToString(" ").split(SENTENCES).filter { it.isNotBlank() && told(it, known) }.joinToString(" "))
+        val g = you(gist.joinToString(" ").split(SENTENCES).filter { it.isNotBlank() && told(it, known) && !NAMED.containsMatchIn(it) }
+            .joinToString(" "))
         val name = you(title.trim(' ', '"', '\'', '.', '“', '”')).take(80)
         if (name.isEmpty() && g.isEmpty() && items.isEmpty()) return null
         for (p in promised(lines, me, named))
@@ -191,6 +195,7 @@ object MemoryNotes {
     private val COUNT = Regex("\\d{1,4}")
     private val LAST = Regex("\\s*[\\[(](\\d{1,4}(?:\\s*(?:,|;|and|&|-|–)\\s*\\d{1,4})*)[\\])]\\s*$")
     private val PAREN = Regex("\\s*\\([^()]*\\)\\s*$")
+    private val INNER = Regex("\\([^()]*\\)(?=.*\\w)")
     private val VOICE = Regex("\\bvoice \\d+\\b", RegexOption.IGNORE_CASE) // a label, not a number
     private val TIME = Regex("\\s*[\\[(]?\\s*\\b(?:(?:by|at|around|before|until|from) )?(\\d{1,2}):(\\d{2}) ?([AP]M)\\b\\s*[\\])]?",
         RegexOption.IGNORE_CASE)
@@ -217,12 +222,13 @@ object MemoryNotes {
     // What was said in a chapter: its numbers, its days and its clock times.
     private class Known(val numbers: Set<Long>, val days: Set<String>, val times: Set<Int>)
 
-    private fun item(kind: String, raw: String, lines: List<Said>, bags: List<Set<String>>, known: Known, me: String): Item? {
+    // sure: a promise only when someone made it, or was asked for it: "Sam will be at the party" is told about Sam.
+    private fun item(kind: String, raw: String, lines: List<Said>, bags: List<Set<String>>, known: Known, me: String, sure: Boolean = false): Item? {
         var t = raw.replace(BULLET, "").replace(LABEL, "").trim()
         if (NONE.matches(t)) return null
         // The lines it names, taken out of the text; and a line's own time the model copied along.
         var refs = REFS.findAll(t).flatMap { COUNT.findAll(it.value) }.map { it.value.toInt() }.toList()
-        t = t.replace(REFS, " ")
+        t = t.replace(REFS, " ").replace(UNSAID, "")
         if (refs.isEmpty()) LAST.find(t)?.let { m ->
             refs = COUNT.findAll(m.groupValues[1]).map { it.value.toInt() }.toList()
             t = t.substring(0, m.range.first)
@@ -237,7 +243,7 @@ object MemoryNotes {
         if (t.length < 4) return null
         // "You will call the plumber" among the decisions: the promise of whoever said so.
         if (kind != PROMISE && TASK.containsMatchIn(t) && !speaker(t, lines, me)?.first.isNullOrEmpty())
-            item(PROMISE, raw, lines, bags, known, me)?.let { return it }
+            item(PROMISE, raw, lines, bags, known, me, true)?.let { if (it.who.isNotEmpty()) return it }
         var who = ""
         var named = false
         if (kind == PROMISE) speaker(t, lines, me)?.let { (id, rest) ->
@@ -263,14 +269,15 @@ object MemoryNotes {
                 who = around(2, 3).map { lines[it].who }.filter { it != from.who && it.isNotEmpty() }.distinct().singleOrNull() ?: ""
             else if (!here || (around(2, 2).none { lines[it].who == who && has(FIRST, it) } &&
                     !(around(2, 0).any { has(ASKS, it) } && around(0, 3).any { lines[it].who == who }))) {
-                if (!has(WILL, at)) return null
+                if (sure || !has(WILL, at)) return null
                 if (!here) who = ""
             }
             // The day the model gives, when it is one said there: in the line itself, or beside it by someone who asks,
-            // promises or only says when. Else the one in the very sentence that promises it.
+            // promises or only says when. Else the one in the very sentence that promises it. ("Put the concert (December 17) on
+            // the calendar" is not for that day.)
             val near = around(2, 2).filter { it == at || has(FIRST, it) || has(ASKS, it) || '?' in lines[it].text ||
                 lines[it].text.trim().split(' ').size <= 6 }.map { due(lines[it].text, from.at) }
-            until = due(t, from.at)
+            until = due(t.replace(INNER, " "), from.at)
             if (until == 0L || until !in near) {
                 if (until > 0L) { // a day nobody said: without it, or the words themselves
                     t = t.replace(PAREN, "")
@@ -280,6 +287,7 @@ object MemoryNotes {
                     .firstOrNull { FIRST.containsMatchIn(it) || ASKS.containsMatchIn(it) }?.let { due(it, from.at) } ?: 0L
             }
         }
+        if (NAMED.containsMatchIn(t)) t = short(from.text, 200)
         // A number, a day or a time nobody said: without the brackets it is in, or the words themselves.
         if (!told(t, known, until, from.at)) t = t.replace(PAREN, "")
         if (t.length < 4 || !told(t, known, until, from.at)) t = short(from.text, 200)
@@ -287,9 +295,13 @@ object MemoryNotes {
         return Item(sort, who, you(t).replaceFirstChar { it.uppercase(Locale.US) }, from.id, from.at, short(from.text, 400), until)
     }
 
-    private val USER = Regex("\\bthe user(?:(['’]s)\\b| (is|was|has)\\b|(?= (?:\\w+ed|and)\\b)|(?=[,.;]|$))", RegexOption.IGNORE_CASE)
+    private const val NAME = "\\p{Lu}[\\p{L}\\p{N}]+"
+    private val USER = Regex("\\b(?:[Tt]he user(?: $NAME)?|User $NAME)(?:(['’]s)\\b| (is|was|has)\\b|(?= (?:\\w+ed|and|will|can|had|did|said|told|got|" +
+        "went|made|took|gave|left|bought|sent|found|met|paid|saw|put|set)\\b)|(?=[,.;]|$))")
+    private val NAMED = Regex("\\b(?:[Tt]he user(?:['’]s name)?|[Yy]ou) (?:is|was|are|were) $NAME(?: $NAME)?(?=\\s*(?:[.,;(]|$)| (?:and|who)\\b)")
 
-    // "The user called" is "You called" here.
+    // "The user called" is "You called" here, and so is "User Nora called": the model guesses at the name. (NAMED: a guess
+    // at who the user is, never kept.)
     private fun you(s: String) = USER.replace(s) { m ->
         val w = if (m.groupValues[1].isNotEmpty()) "your" else "you" + when (m.groupValues[2].lowercase(Locale.US)) {
             "is" -> " are"
@@ -297,7 +309,7 @@ object MemoryNotes {
             "has" -> " have"
             else -> ""
         }
-        if (m.value[0] == 'T') w.replaceFirstChar { it.uppercase(Locale.US) } else w
+        if (m.value[0] in "TU") w.replaceFirstChar { it.uppercase(Locale.US) } else w
     }
 
     // Every number, day and clock time in it was said. until: the day a promise is for; its date, or its weekday, is right then.

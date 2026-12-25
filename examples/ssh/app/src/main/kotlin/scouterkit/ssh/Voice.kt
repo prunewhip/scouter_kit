@@ -153,11 +153,14 @@ class VoiceEngine(context: Context) : Transcriber {
     }
 
     // A phrase read: very soft speech, and the soft end of a phrase that began loud, brought up first (Level.even).
-    // Clear speech read as nothing is read once more, a little louder.
+    // Clear speech read as nothing is read again: as it was heard, then a little louder.
     private fun read(samples: FloatArray): OfflineRecognizerResult {
+        fun nothing(r: OfflineRecognizerResult) = r.text.none { it.isLetterOrDigit() }
         val even = Level.even(samples)
-        val r = decode(even)
-        return if (r.text.isBlank() && Level.clear(samples)) decode(Level.louder(even, 1.5f)) else r
+        var r = decode(even)
+        if (!nothing(r) || !Level.clear(samples)) return r
+        if (even !== samples) r = decode(samples)
+        return if (nothing(r)) decode(Level.louder(even, 1.5f)) else r
     }
 
     @Synchronized

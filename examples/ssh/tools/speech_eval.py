@@ -569,6 +569,7 @@ class Asr:
                                                                model_type="nemo_transducer")
         self.seconds = 0.0
         self.spent = 0.0
+        self.saved = [0, 0]  # phrases read as nothing at first: read as they were heard, read a little louder
 
     def decode(self, samples):
         t0 = time.perf_counter()
@@ -585,8 +586,14 @@ class Asr:
         audio as it is, as Vox read it up to 1.53."""
         level = samples if raw else even(samples)
         res = self.decode(level)
-        if not raw and not res.text.strip() and clear(samples):
-            res = self.decode(limit(level * 1.5))
+        some = lambda r: any(c.isalnum() for c in r.text)
+        if not raw and not some(res) and clear(samples):
+            if level is not samples:
+                res = self.decode(samples)
+                self.saved[0] += some(res)
+            if not some(res):
+                res = self.decode(limit(level * 1.5))
+                self.saved[1] += some(res)
         words, w, at = [], "", 0.0
         toks, times = list(res.tokens), list(res.timestamps)
         if len(toks) == len(times):
@@ -1162,7 +1169,7 @@ def cmd_asr(a):
         for mode in ("listen", "before"):
             if mode not in a.modes.split(","):
                 continue
-            pairs, parts, lost, spoken, sent = [], [], [], 0, 0
+            pairs, parts, lost, spoken, sent, asr.saved = [], [], [], 0, 0, [0, 0]
             for i, row in enumerate(rows):
                 refs, soft, stream, level = heard(name, row, i)
                 said = []
@@ -1183,6 +1190,8 @@ def cmd_asr(a):
             entry[mode + "_lost"] = len(lost)
             entry[mode + "_lost_what"] = lost
             entry[mode + "_sent"] = sent / max(1, spoken)
+            if mode == "listen":
+                entry["listen_saved"] = asr.saved
             if parts:
                 entry[mode + "_soft_wer"] = 100.0 * sum(e for e, _ in parts) / max(1, sum(n for _, n in parts))
             examples = examples or pairs
