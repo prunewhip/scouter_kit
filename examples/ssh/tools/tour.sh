@@ -27,6 +27,7 @@ scroll() { adb shell input swipe $((W / 2)) $((H * 3 / 4)) $((W / 2)) $((H / 4))
 give() { adb push -q "$1" /data/local/tmp/given > /dev/null && adb shell "cat /data/local/tmp/given | run-as $PKG sh -c 'mkdir -p $2 && cat > $2/$(basename "$1")'; rm /data/local/tmp/given"; }
 HERE=$(cd "$(dirname "$0")" && pwd)
 python3 "$HERE/memory_db.py" "$HERE/memory_talks.txt" "$OUT/memory" "$(adb shell date +%z | tr -d '\r')"
+cp "$OUT/memory/listen.db" "$OUT/memory/before.db"
 give "$OUT/memory/listen.db" databases
 give "$OUT/memory/memory_answers.txt" files
 
@@ -65,7 +66,7 @@ adb shell input keyevent KEYCODE_BACK
 open_ --es open memory
 sleep 2
 tap 40 15
-adb shell input text dentist
+adb shell input text plumber
 adb shell input keyevent KEYCODE_ENTER
 shot 17-memory-e-search 4
 adb shell input keyevent KEYCODE_BACK
@@ -250,7 +251,7 @@ if grep -A 2 "FATAL EXCEPTION" "$OUT/logcat.txt" | grep -q "Process: $PKG" || gr
 fi
 # The memory: the old database was taken over whole, and everything in it written up.
 for f in listen.db listen.db-wal; do adb exec-out run-as "$PKG" cat "databases/$f" > "$OUT/memory/$f" 2> /dev/null; done
-python3 "$HERE/memory_db.py" check "$OUT/memory/listen.db" || { grep "memory" "$OUT/vox.txt"; exit 5; }
+python3 "$HERE/memory_db.py" check "$OUT/memory/listen.db" "$OUT/memory/before.db" || { grep "memory" "$OUT/vox.txt"; exit 5; }
 # The grades: the wrong line twice (one more try, then on), then the right one.
 if [ -n "${KIRI_EAR:-}" ]; then
   for want in "the buttons can be heard" "waits for wait/0 (2)" "listens for wait/0, time 1" "listens for wait/0, time 2" "said wait/0 .*not yet, try 1" "tells wait/0 (told), +0" "said wait .*close, try 1" "done with wait after 2" "on to lesson 2, from the middle of 1" "on to lesson 3, from the middle of 2" "gives up, try 1" "(given), +0" "wait/0 is tricky: 2 more" "drive 1 finished" "the pace is 1.35" "the quiz: knows [34] of 4" "the quiz: knows [0-9] of [0-9]" "Test 1: The front desk\", .* 0 missing" "Lesson 18: Wait a sec\", .* 0 missing" "suggests lesson 1 again" "Story: The cat and the fish\", .* 0 missing" "done with [a-z]* after 1.*" "finished: Story" "Sing-along: all your songs\", .* 0 missing" "song [2-9] of" "hands-free for wait/0" "the car shows: .*Press Next, then say it" "the pace is 0.9"; do

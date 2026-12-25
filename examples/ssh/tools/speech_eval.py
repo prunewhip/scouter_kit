@@ -13,7 +13,7 @@ on the same audio before it ships:
     voice groups of a finished conversation that sound alike merged (Listen.regroup).
 
   speech_eval.py fetch    --dir D [--models a,b] [--data asr|speakers|all]
-  speech_eval.py asr      --dir D --model NAME [--sets clean,other,ami,soft,faint,mixed] [--n 120] [--modes direct,listen,before]
+  speech_eval.py asr      --dir D --model NAME [--sets clean,other,ami,soft,faint,mixed,talk] [--n 120] [--modes direct,listen,before]
   speech_eval.py speakers --dir D --voiceprint campp|resnet293 [--asr-model NAME] [--meetings 4] [--minutes 15]
   speech_eval.py report   --dir D              (markdown of every result in D/results)
   speech_eval.py selftest                      (the pure parts: WER, DER, the identifier; no data, no models)
@@ -23,8 +23,9 @@ far-field microphone with words (edinburghcstr/ami, sdm) and with who spoke when
 Needs numpy, pyarrow, soundfile, scipy and sherpa-onnx (pip). WER here uses one simple normalizer for every model
 (lower case, no punctuation, numbers as words, no fillers): compare models with it, not with leaderboards.
 Sets made from test-clean: soft (a soft voice across a room), faint (-60 dBFS, a whisper's level), mixed (one person at -20
-dBFS and one at -50, right after each other). Modes: direct (the recognizer alone), listen (through Listen's hearing),
-before (as Listen heard up to Vox 1.53).
+dBFS and one at -50, right after each other), talk (eight people one after the other in a very quiet room, -14 to -52 dBFS,
+0.3 to 1.5 s apart: one recording, as Listen hears a conversation). Modes: direct (the recognizer alone), listen (through
+Listen's hearing), before (as Listen heard up to Vox 1.53).
 """
 import argparse
 import hashlib
@@ -34,7 +35,6 @@ import math
 import os
 import re
 import sys
-import tarfile
 import time
 import urllib.request
 
@@ -54,24 +54,47 @@ DATA = {
 }
 
 PRINTS = HF + "/csukuangfj/speaker-embedding-models/resolve/a8055d6daef723a6a4ecf4de233708575bf4994f"
-PV2 = HF + "/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8/resolve/1ab9323565ddb038682214b292f588070a538ce2"
-# name: files {file: (url, size, sha256)} or an archive (url, size, sha256) unpacked in place
+def parakeet(repo, rev, *files):
+    """A Parakeet's four files at a commit (sherpa-onnx's release page replaces its archives: 2026-12-24 and -25)."""
+    names = ("encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt")
+    return {"files": {n: ("%s/%s/resolve/%s/%s" % (HF, repo, rev, n), size, sha) for n, (size, sha) in zip(names, files)}}
+
+
+# name: files {file: (url, size, sha256)}
 MODELS = {
     # The files the app downloads today (Voice.kt), byte for byte.
-    "parakeet-v2-app": {"files": {
-        "encoder.int8.onnx": (PV2 + "/encoder.int8.onnx", 652184296, "a32b12d17bbbc309d0686fbbcc2987b5e9b8333a7da83fa6b089f0a2acd651ab"),
-        "decoder.int8.onnx": (PV2 + "/decoder.int8.onnx", 7257753, "b6bb64963457237b900e496ee9994b59294526439fbcc1fecf705b31a15c6b4e"),
-        "joiner.int8.onnx": (PV2 + "/joiner.int8.onnx", 1739080, "7946164367946e7f9f29a122407c3252b680dbae9a51343eb2488d057c3c43d2"),
-        "tokens.txt": (PV2 + "/tokens.txt", 9384, "ec182b70dd42113aff6c5372c75cac58c952443eb22322f57bbd7f53977d497d")}},
+    "parakeet-v2-app": parakeet("csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8", "1ab9323565ddb038682214b292f588070a538ce2",
+        (652184296, "a32b12d17bbbc309d0686fbbcc2987b5e9b8333a7da83fa6b089f0a2acd651ab"),
+        (7257753, "b6bb64963457237b900e496ee9994b59294526439fbcc1fecf705b31a15c6b4e"),
+        (1739080, "7946164367946e7f9f29a122407c3252b680dbae9a51343eb2488d057c3c43d2"),
+        (9384, "ec182b70dd42113aff6c5372c75cac58c952443eb22322f57bbd7f53977d497d")),
+    # Voice control's live model (LiveAsr.kt), byte for byte: streaming, words every 240 ms (mode direct only).
+    "parakeet-live": parakeet("csukuangfj2/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-streaming-240ms", "188005017eb5516adf14e7355fbd919e6a36d704",
+        (654046150, "73daf5bbfdf5523f6feb772fddc6b155c78992b893a2fb497b97aaac0c9121de"),
+        (7257777, "34fea72425d2506600772ba191a6d3f99c0710abdb68d9a3dc89fa8cb2aa473a"),
+        (1735860, "869f43f7d24595c55581ad3bf249a935fb8a71389fbdaa7504b9f46f93140f8a"),
+        (8952, "dc0b4584ab2e4ddbf888425c076c61b736e7356a015250db7d307e6f1a8188ff")),
     # Candidates (sherpa-onnx's own int8 exports).
-    "parakeet-unified": {"archive": (GH + "/asr-models/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming.tar.bz2",
-                                     501350460, "99f63605b3a85a54c250c0869670a687b7d6598a47bf2421515e1f839a76e150")},
-    "parakeet-ultra": {"archive": (GH + "/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8.tar.bz2",
-                                   488013917, "146a05bee1b4469581783aa27b6d24e0c6fe3da95c7771bb869d84f3328a743d")},
-    "parakeet-v3": {"archive": (GH + "/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2",
-                                488343609, "daf34ca320386195087cf4a8fe1080b50cc3da2a5648a6a06291f69be5ca18e8")},
-    "parakeet-v2-2611": {"archive": (GH + "/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2",
-                                     482499464, "a9f4d77966a4e739464084347424dbaf284f905534cf9864b76bdeb684de4bcc")},
+    "parakeet-unified": parakeet("csukuangfj2/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming", "8c3a10fb13408c7a7054f6898958bf1c64a8d6c7",
+        (654040552, "6716910b7a0833997fec7a410494c995d70124001a0e9b66d6370d6aced577e0"),
+        (7257753, "a5e223392c90e75f8144cdb5eb95af7625db389e39edef2bd1a9c872b3298fe6"),
+        (1735860, "869f43f7d24595c55581ad3bf249a935fb8a71389fbdaa7504b9f46f93140f8a"),
+        (8952, "dc0b4584ab2e4ddbf888425c076c61b736e7356a015250db7d307e6f1a8188ff")),
+    "parakeet-ultra": parakeet("csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8", "4b0343cafa24552cee726dedd0c36d7aaf97d87d",
+        (653312951, "11c856ea0e80397aeff33bdb14ff80e7adf67d331da1797626a9c57b16aa1250"),
+        (11845274, "1fab98fe6c12aded87d2da66272cc9e148d0a0044ce3850a12fe56302ec4a922"),
+        (6355277, "8a71aaccfdba3d451775507a889afd2257d2e754463fd81095a8c8f290f924c2"),
+        (93939, "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d")),
+    "parakeet-v3": parakeet("csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8", "1b9656b62082e659d631466eedad15e7fa75b2e0",
+        (653312901, "75746d7d8c3c386eb12e4a853f97bc821c577f2635aba078777ed3466c5dfd2f"),
+        (11845274, "0222a86147299d4dee90edf95b6d13827edb42ad8b7c9cf0b2582f030937c0b5"),
+        (6355277, "cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98"),
+        (93939, "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d")),
+    "parakeet-v2-2611": parakeet("csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8", "84b478d541cdbf0c296a7ab5f1e20a6f8f998114",
+        (652282309, "92a10bd9c23936ea0566c29f963bc57c2a5df4261b6a8921c39abea66557ca8b"),
+        (7257753, "4d097bae3bac5c96018d5293ba39f1b657296102b142affda40378f38b020f41"),
+        (1739080, "77a29f3e5ac7d37074e0af465391b80f314015d5b97f0f90c6c7767f1d56f428"),
+        (9384, "ec182b70dd42113aff6c5372c75cac58c952443eb22322f57bbd7f53977d497d")),
     "silero": {"files": {"silero_vad.onnx": (GH + "/asr-models/silero_vad.onnx", 643854,
                                              "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6")}},
     "campp": {"files": {"model.onnx": (PRINTS + "/wespeaker_en_voxceleb_CAM%2B%2B_LM.onnx", 29281639,
@@ -81,7 +104,7 @@ MODELS = {
     "pyannote-seg": {"files": {"model.onnx": (HF + "/csukuangfj/sherpa-onnx-pyannote-segmentation-3-0/resolve/9403a6902bb58e3d5ae8c7e77c3422de279db2e0/model.onnx",
                                               5992913, "220ad67ca923bef2fa91f2390c786097bf305bceb5e261d4af67b38e938e1079")}},
 }
-ASR_MODELS = ["parakeet-v2-app", "parakeet-unified", "parakeet-ultra", "parakeet-v3", "parakeet-v2-2611"]
+ASR_MODELS = ["parakeet-v2-app", "parakeet-live", "parakeet-unified", "parakeet-ultra", "parakeet-v3", "parakeet-v2-2611"]
 RATE = 16000
 
 
@@ -125,18 +148,8 @@ def fetch_model(d, name):
     if os.path.exists(os.path.join(target, ".complete")):
         return target
     os.makedirs(target, exist_ok=True)
-    for f, (url, size, digest) in m.get("files", {}).items():
+    for f, (url, size, digest) in m["files"].items():
         download(url, os.path.join(target, f), size, digest)
-    if "archive" in m:
-        url, size, digest = m["archive"]
-        arc = download(url, os.path.join(d, "cache", os.path.basename(url)), size, digest)
-        with tarfile.open(arc, "r:bz2") as t:
-            for member in t.getmembers():
-                base = os.path.basename(member.name)
-                if member.isfile() and (base.endswith(".onnx") or base == "tokens.txt"):
-                    with t.extractfile(member) as src, open(os.path.join(target, base), "wb") as dst:
-                        dst.write(src.read())
-        os.remove(arc)
     open(os.path.join(target, ".complete"), "w").close()
     return target
 
@@ -588,6 +601,39 @@ class Asr:
             if w.strip():
                 words.append((w.strip(), at))
         return res.text.strip(), words
+
+
+class Live:
+    """StreamingRecognizer (LiveAsr.kt): 0.1 s at a time, a phrase ends at 0.6 s of quiet, then flush()."""
+
+    def __init__(self, d, name, threads=4):
+        import sherpa_onnx
+        f = lambda n: os.path.join(fetch_model(d, name), n)
+        self.r = sherpa_onnx.OnlineRecognizer.from_transducer(
+            tokens=f("tokens.txt"), encoder=f("encoder.int8.onnx"), decoder=f("decoder.int8.onnx"), joiner=f("joiner.int8.onnx"),
+            num_threads=threads, sample_rate=RATE, feature_dim=80, enable_endpoint_detection=True, rule1_min_trailing_silence=2.4,
+            rule2_min_trailing_silence=0.6, rule3_min_utterance_length=20.0, decoding_method="greedy_search")
+        self.seconds = 0.0
+        self.spent = 0.0
+
+    def timed(self, samples, raw=True):
+        import numpy as np
+        t0 = time.perf_counter()
+        s, said = self.r.create_stream(), []
+        for i in range(0, len(samples), BLOCK):
+            s.accept_waveform(RATE, samples[i:i + BLOCK])
+            while self.r.is_ready(s):
+                self.r.decode_stream(s)
+            if self.r.is_endpoint(s):
+                said.append(self.r.get_result(s))
+                self.r.reset(s)
+        s.accept_waveform(RATE, np.zeros(RATE // 2, dtype=np.float32))
+        while self.r.is_ready(s):
+            self.r.decode_stream(s)
+        said.append(self.r.get_result(s))
+        self.spent += time.perf_counter() - t0
+        self.seconds += len(samples) / RATE
+        return " ".join(t for t in said if t), []
 
 
 # ------------------------------------------------ voiceprints and the identifier (Speakers.kt), ported
@@ -1048,7 +1094,8 @@ def soft_far(x, seed):
     return (y + pink(len(y), rng, -62)).astype(np.float32)
 
 
-MADE = ("clean", "soft", "faint", "mixed")  # the sets from test-clean
+MADE = ("clean", "soft", "faint", "mixed", "talk")  # the sets from test-clean
+TALK = ((-14, 0.4), (-52, 0.3), (-14, 0.8), (-30, 1.0), (-50, 0.5), (-18, 0.3), (-52, 1.5), (-14, 0.6))  # dBFS, the pause after it (s)
 
 
 def asr_sets(d, sets, n):
@@ -1058,7 +1105,8 @@ def asr_sets(d, sets, n):
         clean = r[::max(1, len(r) // n)][:n]
         for s in MADE:
             if s in sets:
-                rows[s] = list(zip(clean[::2], clean[1::2])) if s == "mixed" else clean
+                k = {"mixed": 2, "talk": len(TALK)}.get(s, 0)
+                rows[s] = [clean[i:i + k] for i in range(0, len(clean) - k + 1, k)] if k else clean
     if "other" in sets:
         r = read_rows(fetch_data(d, "librispeech-other"), ["audio", "text"])
         rows["other"] = r[::max(1, len(r) // n)][:n]
@@ -1075,56 +1123,65 @@ def scaled(x, dbfs):
 
 
 def heard(name, row, i):
-    """One item of a set as the phone's microphone gets it: what is said (a reference for each voice), the audio, the room's
-    level. The room (a quiet one, -66 dBFS) is there 2 s before and 3 s after (Listen's quiet-phrase check waits 1.5 s), and
-    under the speech too."""
+    """One item of a set as the phone's microphone gets it: what is said (a reference for each voice), which of them are the
+    soft ones among loud ones, the audio, the room's level. The room (a quiet one, -66 dBFS) is there 2 s before and 3 s after
+    (Listen's quiet-phrase check waits 1.5 s), and under the speech too."""
     import numpy as np
     rng = np.random.default_rng(20_000 + i)
-    level = {"soft": -62.0, "faint": -74.0}.get(name, -66.0)
+    level = {"soft": -62.0, "faint": -74.0, "talk": -74.0}.get(name, -66.0)
+    soft = []
     if name == "mixed":  # loud first or soft first, 0.3 s or 1 s apart
         loud, soft = scaled(audio_of(row[0]["audio"]), -20), scaled(audio_of(row[1]["audio"]), -50)
         gap = np.zeros(RATE * (3 if i % 4 < 2 else 10) // 10, dtype=np.float32)
         body = np.concatenate([loud, gap, soft] if i % 2 == 0 else [soft, gap, loud])
         refs = [r["text"] for r in (row if i % 2 == 0 else row[::-1])]
+        soft = [i % 2 == 1, i % 2 == 0]
+    elif name == "talk":
+        body = np.concatenate([y for r, (dbfs, gap) in zip(row, TALK) for y in (scaled(audio_of(r["audio"]), dbfs), np.zeros(int(gap * RATE), dtype=np.float32))])
+        refs, soft = [r["text"] for r in row], [dbfs <= -50 for dbfs, _ in TALK]
     else:
         body, refs = audio_of(row["audio"]), [row["text"]]
         if name == "faint":
             body = scaled(body, -60)
     body = soft_far(body, i) if name == "soft" else body + pink(len(body), rng, level)
-    return refs, np.concatenate([pink(2 * RATE, rng, level), body, pink(3 * RATE, rng, level)]).astype(np.float32), level
+    return refs, soft, np.concatenate([pink(2 * RATE, rng, level), body, pink(3 * RATE, rng, level)]).astype(np.float32), level
 
 
 def cmd_asr(a):
     silero = os.path.join(fetch_model(a.dir, "silero"), "silero_vad.onnx")
-    asr = Asr(a.dir, a.model, a.threads)
+    asr = (Live if a.model == "parakeet-live" else Asr)(a.dir, a.model, a.threads)
     sets = a.sets.split(",")
     result = dict(model=a.model, sherpa=sherpa_version(), n=a.n, sets={})
     for name, rows in asr_sets(a.dir, sets, a.n).items():
-        entry = dict(utterances=len(rows))
+        entry = dict(utterances=len(rows) * {"mixed": 2, "talk": len(TALK)}.get(name, 1))
         examples = []
-        if "direct" in a.modes and name not in ("faint", "mixed"):
+        if "direct" in a.modes and name not in ("faint", "mixed", "talk"):
             examples = [(row["text"], asr.timed(soft_far(audio_of(row["audio"]), i) if name == "soft" else audio_of(row["audio"]),
                                                 raw=True)[0]) for i, row in enumerate(rows)]
             entry["direct_wer"], entry["words"] = wer(examples)
         for mode in ("listen", "before"):
             if mode not in a.modes.split(","):
                 continue
-            pairs, parts, lost, spoken, sent = [], [], 0, 0, 0
+            pairs, parts, lost, spoken, sent = [], [], [], 0, 0
             for i, row in enumerate(rows):
-                refs, stream, level = heard(name, row, i)
+                refs, soft, stream, level = heard(name, row, i)
                 said = []
                 for lo, hi, quiet, _, _ in hear(stream, silero, floor0=level, before=mode == "before"):
                     t = asr.timed(stream[lo:hi], raw=mode == "before")[0]
                     sent += hi - lo
                     if usable(t, quiet):
                         said.append(t)
-                lost += not said
                 spoken += len(stream) - 5 * RATE
                 pairs.append((" ".join(refs), " ".join(said)))
-                if name == "mixed":
-                    parts.append(part_errors(refs, pairs[-1][1])[1 if i % 2 == 0 else 0])
+                if soft:  # each voice by itself; lost: four words of five are not there
+                    each = part_errors(refs, pairs[-1][1])
+                    parts += [e for e, s in zip(each, soft) if s]
+                    lost += [r for r, (e, n) in zip(refs, each) if e >= 0.8 * n]
+                elif not said:
+                    lost.append(refs[0])
             entry[mode + "_wer"], entry["words"] = wer(pairs)
-            entry[mode + "_lost"] = int(lost)
+            entry[mode + "_lost"] = len(lost)
+            entry[mode + "_lost_what"] = lost
             entry[mode + "_sent"] = sent / max(1, spoken)
             if parts:
                 entry[mode + "_soft_wer"] = 100.0 * sum(e for e, _ in parts) / max(1, sum(n for _, n in parts))
@@ -1133,7 +1190,7 @@ def cmd_asr(a):
         result["sets"][name] = entry
         print(a.model, name, {k: v for k, v in entry.items() if k != "examples"}, flush=True)
     result["rtf"] = asr.spent / max(1e-9, asr.seconds)
-    save(a.dir, "asr-%s" % a.model, result)
+    save(a.dir, "asr-%s%s" % (a.model, "-" + sets[0] if a.part else ""), result)
 
 
 def cmd_speakers(a):
@@ -1268,7 +1325,13 @@ def cmd_report(a):
     if not os.path.isdir(rd):
         print("no results in", rd)
         return
-    asr = [json.load(open(os.path.join(rd, f))) for f in sorted(os.listdir(rd)) if f.startswith("asr-")]
+    asr = []
+    for r in [json.load(open(os.path.join(rd, f))) for f in sorted(os.listdir(rd)) if f.startswith("asr-")]:
+        same = next((x for x in asr if x["model"] == r["model"]), None)
+        if same:  # measured in parts (--part)
+            same["sets"].update(r["sets"])
+        else:
+            asr.append(r)
     spk = [json.load(open(os.path.join(rd, f))) for f in sorted(os.listdir(rd)) if f.startswith("speakers-")]
     out = ["# Vox speech pipeline: measured", ""]
     if asr:
@@ -1287,7 +1350,7 @@ def cmd_report(a):
         if not any("before_wer" in e for e in r["sets"].values()):
             continue
         out += ["## Listen's hearing, as Vox 1.53 had it and now (%s)" % r["model"], "",
-                "| set | WER before | now | nothing written, before | now | audio read, before | now | the soft voice's WER, before | now |",
+                "| set | WER before | now | lost, before | now | audio read, before | now | the soft voices' WER, before | now |",
                 "|---|---|---|---|---|---|---|---|---|"]
         for s, e in r["sets"].items():
             if "before_wer" in e and "listen_wer" in e:
@@ -1295,6 +1358,15 @@ def cmd_report(a):
                 out.append("| %s (%d) | %.2f | %.2f | %d | %d | %.2f x | %.2f x | %s | %s |" % (
                     s, e["utterances"], e["before_wer"], e["listen_wer"], e["before_lost"], e["listen_lost"], e["before_sent"],
                     e["listen_sent"], *soft))
+        out.append("")
+        for s, e in r["sets"].items():
+            for how, a_, b_ in (("only now", "listen", "before"), ("only before", "before", "listen")):
+                left = list(e.get(a_ + "_lost_what", []))
+                for x in e.get(b_ + "_lost_what", []):
+                    if x in left:
+                        left.remove(x)
+                if left:
+                    out.append("- %s, lost %s: %s" % (s, how, "; ".join(x.lower()[:80] for x in left[:20])))
         out.append("")
     for r in spk:
         out += ["## Who spoke: %s%s (AMI far-field, first %s min of %d meetings; mean over meetings)" % (
@@ -1436,7 +1508,8 @@ def main():
     s = sub.add_parser("asr")
     s.add_argument("--dir", required=True)
     s.add_argument("--model", required=True, choices=ASR_MODELS)
-    s.add_argument("--sets", default="clean,other,ami,soft,faint,mixed")
+    s.add_argument("--sets", default="clean,other,ami,soft,faint,mixed,talk")
+    s.add_argument("--part", action="store_true", help="only some of the sets: a result file of its own")
     s.add_argument("--modes", default="direct,listen")
     s.add_argument("--n", type=int, default=120)
     s.add_argument("--threads", type=int, default=4)

@@ -376,8 +376,8 @@ class ListenDb private constructor(context: Context) : SQLiteOpenHelper(context,
         val was = lines(listOf(line)).firstOrNull()?.let { it.person.ifEmpty { it.voice } } ?: ""
         db.rawQuery("SELECT print, model, person FROM lines WHERE id = ?", arrayOf(line.toString())).use { c ->
             if (c.moveToFirst()) Speakers.floats(c.getBlob(0))?.let { p ->
-                val was = c.getString(2)
-                if (was.isNotEmpty() && was != person) addNegative(was, p, c.getString(1))
+                val named = c.getString(2)
+                if (named.isNotEmpty() && named != person) addNegative(named, p, c.getString(1))
                 if (person.isNotEmpty()) addSamples(person, listOf(p), "corrected", c.getString(1))
             }
         }

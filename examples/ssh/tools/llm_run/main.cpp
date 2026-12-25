@@ -1,6 +1,7 @@
 // The app's language models on a PC, asked as the phone asks them (Llm.kt's prompt, llm_jni.cpp's sampler; only the seed
 // is fixed): one answer for each prompt in a folder. For the "notes" job of vox-verify.
-// Usage: llm_run MODEL.gguf PROMPTS ANSWERS CTX [no-think]   PROMPTS/system.txt: the instructions; no-think: Model.prefill
+// Usage: llm_run MODEL.gguf PROMPTS ANSWERS CTX [no-think]   PROMPTS/system.txt: the instructions, opening.txt: how each answer
+// opens; no-think: Model.prefill
 #include <llama.h>
 
 #include <algorithm>
@@ -48,12 +49,13 @@ int main(int argc, char **argv) {
   if (!c) return 1;
   const llama_vocab *v = llama_model_get_vocab(m);
   const fs::path prompts = argv[2], answers = argv[3];
-  const std::string system = read(prompts / "system.txt"), open = argc > 5 ? "<think>\n\n</think>\n\n" : "";
+  const std::string system = read(prompts / "system.txt"), opening = read(prompts / "opening.txt");
+  const std::string think = argc > 5 ? "<think>\n\n</think>\n\n" : "";
   fs::create_directories(answers);
   for (const auto &e : fs::directory_iterator(prompts)) {
-    if (e.path().filename() == "system.txt") continue;
+    if (e.path().filename() == "system.txt" || e.path().filename() == "opening.txt") continue;
     const std::string p = "<|im_start|>system\n" + system + "<|im_end|>\n<|im_start|>user\n" + read(e.path()) +
-                          "<|im_end|>\n<|im_start|>assistant\n" + open;
+                          "<|im_end|>\n<|im_start|>assistant\n" + think + opening;
     std::vector<llama_token> t(p.size() + 8);
     const int n = llama_tokenize(v, p.data(), static_cast<int32_t>(p.size()), t.data(), static_cast<int32_t>(t.size()), true, true);
     if (n <= 0) return 1;
@@ -77,7 +79,7 @@ int main(int argc, char **argv) {
       if (llama_decode(c, llama_batch_get_one(&k, 1))) break;
     }
     llama_sampler_free(s);
-    std::ofstream(answers / e.path().filename(), std::ios::binary) << visible(out);
+    std::ofstream(answers / e.path().filename(), std::ios::binary) << opening << visible(out);
     const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     printf("%s: %d tokens read, %d written, %.0f s\n", e.path().filename().c_str(), n, made, secs);
     fflush(stdout);

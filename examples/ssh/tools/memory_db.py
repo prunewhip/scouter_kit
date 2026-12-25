@@ -2,7 +2,8 @@
 """A Listen database as Vox 1.53 left it (version 4), filled with the talks of memory_talks.txt, for tools/tour.sh: the app
 brings it to the newest version, writes the talks up with the answers given there and shows them on its Memory page.
 Usage: memory_db.py TALKS OUTDIR [ZONE, as +0000]   writes OUTDIR/listen.db and OUTDIR/memory_answers.txt
-       memory_db.py check DB                        what the app has made of it; exits 1 when something is missing
+       memory_db.py check DB BEFORE                 what the app has made of it; exits 1 when something is missing, or a
+                                                    line is not as it was in BEFORE
 The last talk is moved to yesterday, each one before it two days further back. The talk "kitchen" is stored a conversation a
 line, as Vox 0.73 to 1.33 did."""
 import datetime
@@ -37,9 +38,14 @@ CREATE TABLE notes(id INTEGER PRIMARY KEY, meeting INTEGER NOT NULL, at INTEGER 
 """
 
 
-def check(path):
+def check(path, before):
     db = sqlite3.connect(path)
     one = lambda q: db.execute(q).fetchone()[0]
+    rows = "SELECT id, start, end, text, person, voice FROM lines"
+    was, now = set(sqlite3.connect(before).execute(rows)), set(db.execute(rows))
+    stray = one("SELECT count(*) FROM lines WHERE conv NOT IN (SELECT id FROM conversations)")
+    unfound = one("SELECT count(*) FROM lines WHERE id NOT IN (SELECT docid FROM lines_fts)")
+    print("lines: %d before, %d of them as they were; %d without a conversation, %d not in the search" % (len(was), len(was & now), stray, unfound))
     version = one("PRAGMA user_version")
     convs, left = one("SELECT count(*) FROM conversations"), one("SELECT count(*) FROM conversations WHERE noted = 0")
     moments, memories = one("SELECT count(*) FROM moments"), one("SELECT count(*) FROM memories")
@@ -48,12 +54,12 @@ def check(path):
           % (version, convs, left, moments, memories, lost))
     for title, gist in db.execute("SELECT title, gist FROM moments ORDER BY started"):
         print("  %s: %s" % (title, gist))
-    return version >= 5 and convs == 6 and left == 0 and moments == 6 and memories >= 15 and lost == 0
+    return version >= 5 and convs == 6 and left == 0 and moments == 6 and memories >= 15 and lost == 0 and was <= now and stray == unfound == 0
 
 
 def main():
     if sys.argv[1] == "check":
-        sys.exit(0 if check(sys.argv[2]) else 1)
+        sys.exit(0 if check(sys.argv[2], sys.argv[3]) else 1)
     talks, out = sys.argv[1], sys.argv[2]
     zone = datetime.datetime.strptime(sys.argv[3] if len(sys.argv) > 3 else "+0000", "%z").tzinfo
     os.makedirs(out, exist_ok=True)

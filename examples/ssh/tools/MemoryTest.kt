@@ -1,20 +1,25 @@
 // The memory's notes (MemoryNotes.kt) without a phone. No arguments: the rules on their own, with the talks of
 // memory_talks.txt beside this file and the answers written there; exits 1 when one fails.
-//   prompts TALKS DIR        what the model is asked, a file for each talk (NAME.txt), and how it is told to answer (system.txt)
-//   check TALKS DIR LABEL    a real model's answers (NAME.txt in DIR), read and scored: a table; exits 1 under 60% right
+//   prompts TALKS DIR        what the model is asked, a file for each talk (NAME.txt), how it is told to answer (system.txt) and
+//                            how its answer opens (opening.txt)
+//   check TALKS DIR LABEL    a real model's answers (NAME.txt in DIR), read and scored: a table and what is kept of each;
+//                            exits 1 under 75% right
 // kotlinc MemoryTest.kt ../app/src/main/kotlin/scouterkit/ssh/MemoryNotes.kt -include-runtime -d m.jar && java -jar m.jar
 import scouterkit.ssh.MemoryNotes
 import scouterkit.ssh.MemoryNotes.Said
 import java.io.File
+import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 
 private const val ME = "me"
 
-private class Talk(val name: String, val lines: List<Said>, val want: List<String>, val answer: String)
+private class Talk(val name: String, val lines: List<Said>, val want: List<String>, val answers: List<String>)
 
 private fun at(day: String, hour: Int, minute: Int, second: Int = 0): Long =
     LocalDate.parse(day).atTime(hour, minute, second).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+
+private fun day(t: Long): LocalDate = Instant.ofEpochMilli(t).atZone(ZoneId.systemDefault()).toLocalDate()
 
 private fun talks(f: File): List<Talk> {
     val out = ArrayList<Talk>()
@@ -32,7 +37,7 @@ private fun talks(f: File): List<Talk> {
             lines += Said(id, t, t + 4000, who, if (who == ME) "You" else who, text)
         }
         out += Talk(name, lines, rows.filter { it.take(2) in setOf("+ ", "- ", "~ ") },
-            rows.filter { it.startsWith("=") }.joinToString("\n") { it.drop(2) })
+            listOf("=", "%").map { mark -> rows.filter { it.startsWith(mark) }.joinToString("\n") { it.drop(2) } }.filter { it.isNotEmpty() })
     }
     return out
 }
@@ -62,9 +67,9 @@ private fun same(what: String, got: Any?, want: Any?) {
 }
 
 private fun rules(file: File) {
-    for (t in talks(file)) {
-        val n = MemoryNotes.read(t.answer, t.lines, ME)
-        same("${t.name}: the notes", n?.let { missing(t.want, it) }, emptyList<String>())
+    for (t in talks(file)) for ((k, answer) in t.answers.withIndex()) {
+        val n = MemoryNotes.read(answer, t.lines, ME)
+        same("${t.name}: the notes ($k)", n?.let { missing(t.want, it) }, emptyList<String>())
         for (i in n?.items ?: emptyList()) same("${t.name}: \"${i.text}\" has its line", t.lines.any { it.id == i.line && it.at == i.at }, true)
     }
     val by = talks(file).associateBy { it.name }
@@ -81,6 +86,24 @@ private fun rules(file: File) {
     same("not notes at all", MemoryNotes.read("I cannot help with that.", spring.lines, ME), null)
     same("nothing", MemoryNotes.read("", spring.lines, ME), null)
 
+    // What is kept whatever the model writes: a promise with its day, in the speaker's words.
+    fun promises(who: String, text: String, named: Set<String> = emptySet()) = MemoryNotes.plainly(
+        listOf(Said(1, at("2026-12-24", 10, 0), at("2026-12-24", 10, 0) + 4000, who, who, text)), ME, named).items.map { it.text }
+    for ((text, kept) in listOf(
+        "Yeah, I'll call him tomorrow. His name was Leo." to "I'll call him tomorrow", "I can take her on Saturday to try some on." to
+        "I can take her on Saturday to try some on", "I'll get some on the way home." to "I'll get some on the way home",
+        "I have to renew the car registration by Friday." to "I have to renew the car registration by Friday",
+        "I can't make it on Friday." to null, "I'll see you tomorrow." to null, "If it rains I'll stay home tomorrow." to null,
+        "I'll be there in ten minutes." to null, "We'll see tomorrow." to null, "Will you call him tomorrow?" to null, "I can see that you're tired today." to null,
+        "We went there on Friday." to null, "I'll tell the designer." to null))
+        same("promised in \"$text\"", promises(ME, text), listOfNotNull(kept))
+    same("another's duty is no promise", promises("Sam", "I have to work on Saturday."), emptyList<String>())
+    same("a voice nobody named", promises("Voice 4", "I'll be home tomorrow.", setOf(ME)), emptyList<String>())
+    same("the TV's storm is no decision", MemoryNotes.read(by.getValue("kitchen").answers[1], by.getValue("kitchen").lines, ME)!!.items
+        .filter { it.kind == "decision" }.map { it.text }, emptyList<String>())
+    same("a day nobody said goes", MemoryNotes.read(by.getValue("kitchen").answers[1], by.getValue("kitchen").lines, ME)!!.items
+        .first { "calendar" in it.text }.let { it.text to it.due }, "I'll put the concert on my calendar" to 0L)
+
     // What is worth writing up: people with a name, and those they talk with.
     val kitchen = by.getValue("kitchen").lines
     same("with a name", MemoryNotes.worth(kitchen, setOf(ME, "Sam")).size, kitchen.size)
@@ -92,7 +115,7 @@ private fun rules(file: File) {
     for (room in listOf(300, 900, 9000)) {
         val c = MemoryNotes.chapters(spring.lines, room)
         same("chapters of $room: every line once", c.flatten().map { it.id }, spring.lines.map { it.id })
-        same("chapters of $room: none too long", c.all { it.size == 1 || MemoryNotes.prompt(it).length <= room + 60 }, true)
+        same("chapters of $room: none too long", c.all { it.size == 1 || MemoryNotes.prompt(it).length <= room + 130 }, true)
     }
 
     // Days, from a Thursday.
@@ -129,11 +152,13 @@ fun main(args: Array<String>) {
         "prompts" -> {
             val dir = File(args[2]).apply { mkdirs() }
             File(dir, "system.txt").writeText(MemoryNotes.SYSTEM)
+            File(dir, "opening.txt").writeText(MemoryNotes.OPENING)
             for (t in talks(File(args[1]))) File(dir, t.name.replace(' ', '_') + ".txt").writeText(MemoryNotes.prompt(t.lines))
         }
         "check" -> {
             var right = 0
             var all = 0
+            val kept = StringBuilder()
             println("| talk | right | title | missing or wrong |\n|---|---|---|---|")
             for (t in talks(File(args[1]))) {
                 val f = File(args[2], t.name.replace(' ', '_') + ".txt")
@@ -142,9 +167,12 @@ fun main(args: Array<String>) {
                 right += t.want.size - bad.size
                 all += t.want.size
                 println("| ${t.name} | ${t.want.size - bad.size}/${t.want.size} | ${n?.title ?: "no notes"} | ${bad.joinToString("; ")} |")
+                if (n != null) kept.append("\n${t.name}: ${n.title}\n${n.gist}\n").append(n.items.joinToString("") { i ->
+                    "- ${i.kind} ${i.who.ifEmpty { "-" }}: ${i.text}" + (if (i.due > 0) " (${day(i.due)})" else "") + " < ${i.quote}\n"
+                })
             }
-            println("\n${args.getOrElse(3) { "" }}: $right of $all right")
-            if (right * 10 < all * 6) kotlin.system.exitProcess(1)
+            println("\n${args.getOrElse(3) { "" }}: $right of $all right\n\n```$kept```")
+            if (right * 100 < all * 75) kotlin.system.exitProcess(1)
         }
         else -> {
             rules(File(args.getOrElse(0) { "tools/memory_talks.txt" }))

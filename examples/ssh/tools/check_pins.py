@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Checks every model file Vox downloads against what its host serves now (sizes and SHA-256, metadata only).
 
-The app pins each file it fetches (VoiceModel.Part: name, URL, size, SHA-256; LiveModel's archive) and refuses one
-that does not match. A host that replaces a file (a GitHub release asset re-uploaded) breaks that download for every
-new install, silently, until someone notices. This finds it first: run it in CI on a schedule, or by hand.
+The app pins each file it fetches (VoiceModel.Part: name, URL, size, SHA-256) and refuses one that does not match. A
+host that replaces a file (a GitHub release asset re-uploaded) breaks that download for every new install, silently,
+until someone notices. This finds it first: run it in CI on a schedule, or by hand.
 
   python3 -I tools/check_pins.py [--app app/src/main/kotlin/scouterkit/ssh] [--json]
 
@@ -72,11 +72,6 @@ def pins(app):
                 n = m.group(2) or str(c.get(m.group(3), m.group(3)))
                 url = resolve(helper.group(1).replace("$name", n), c)
                 found.append(dict(where="%s:%d" % (name, line(m.start())), name=n, url=url, size=int(m.group(4)), sha=m.group(5)))
-        # An archive pinned by constants: URL_, SIZE, SHA256 (LiveModel's)
-        c = consts(text)
-        if "URL_" in c and "SIZE" in c and "SHA256" in c:
-            found.append(dict(where="%s:%d" % (name, line(text.index("URL_"))), name=c.get("NAME", "archive"),
-                              url=resolve(c["URL_"], c), size=int(c["SIZE"]), sha=c["SHA256"]))
     return found
 
 

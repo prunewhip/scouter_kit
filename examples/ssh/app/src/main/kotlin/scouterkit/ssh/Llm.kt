@@ -277,32 +277,33 @@ object Llm {
     // On the GPU, an answer that came out empty or broken: the model goes to the CPU (remembered) and is asked again.
     // Stopped on purpose (stop) is neither: the call just ends.
     // format: the whole prompt with {system} and {user} in it, in place of the model's own (LlmCheck's test files).
+    // opening: how its answer begins, written for it (not repeated in what comes back).
     fun chat(c: Context, m: LlmModels.Model, system: String, user: String, maxTokens: Int = 700, temp: Float = 0.3f,
-             onText: ((String) -> Unit)? = null, format: String? = null): String? = hold {
+             onText: ((String) -> Unit)? = null, format: String? = null, opening: String = ""): String? = hold {
         Memory.stepAside(true) // notes being written meanwhile wait for this
         stopAsked -= m.id
         val gpuNow = onGpu(c, m)
-        val (text, failed) = chatOnce(c, m, system, user, maxTokens, temp, onText, format)
+        val (text, failed) = chatOnce(c, m, system, user, maxTokens, temp, onText, format, opening)
         if (gpuNow && failed && m.id !in stopAsked) {
             Log.w(ScouterService.TAG, "llm: ${m.name} failed on the GPU: the CPU from now on (AI models, Use the GPU, tries again)")
             gpuPrefs(c).edit().putBoolean(m.id, true).apply()
             unload(m.id)
-            return@hold chatOnce(c, m, system, user, maxTokens, temp, onText, format).first
+            return@hold chatOnce(c, m, system, user, maxTokens, temp, onText, format, opening).first
         }
         text
     }
 
     // One try: the text (null: no model or the prompt was too long), and whether it failed (an error, or nothing).
     private fun chatOnce(c: Context, m: LlmModels.Model, system: String, user: String, maxTokens: Int, temp: Float,
-                         onText: ((String) -> Unit)?, format: String? = null): Pair<String?, Boolean> = synchronized(lock(m.id)) {
+                         onText: ((String) -> Unit)?, format: String?, opening: String): Pair<String?, Boolean> = synchronized(lock(m.id)) {
         val l = get(c, m) ?: return null to false
         if (m.id in stopAsked) return "" to false // stopped while it loaded
         // LFM2.5's ChatML; a test file in its own format (its GGUF's template) when llama.cpp knows it.
         val own = if (m.path == null) null else runCatching {
             LlmNative.template(l.handle, system.toByteArray(), user.toByteArray())?.let { String(it, Charsets.UTF_8) }
         }.getOrNull()
-        val prompt = format?.replace("{system}", system)?.replace("{user}", user) ?: own
-            ?: "<|im_start|>system\n$system<|im_end|>\n<|im_start|>user\n$user<|im_end|>\n<|im_start|>assistant\n${m.prefill}"
+        val prompt = (format?.replace("{system}", system)?.replace("{user}", user) ?: own
+            ?: "<|im_start|>system\n$system<|im_end|>\n<|im_start|>user\n$user<|im_end|>\n<|im_start|>assistant\n${m.prefill}") + opening
         val acc = java.io.ByteArrayOutputStream()
         val sink = object : LlmNative.Sink {
             override fun piece(b: ByteArray): Boolean {

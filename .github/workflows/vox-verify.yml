@@ -116,7 +116,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        model: [parakeet-v2-app, parakeet-unified, parakeet-ultra, parakeet-v3]
+        include: # the app's own model also as Vox heard up to 1.53, in two parts; voice control's live one (streaming) on fewer
+          - { model: parakeet-v2-app, part: "1", args: "--modes direct,listen,before --part --sets clean,other,ami" }
+          - { model: parakeet-v2-app, part: "2", args: "--modes direct,listen,before --part --sets soft,faint,mixed,talk" }
+          - { model: parakeet-live, part: "1", args: "--modes direct --n 40 --sets clean,other,soft" }
+          - { model: parakeet-unified, part: "1", args: "--modes direct,listen" }
+          - { model: parakeet-ultra, part: "1", args: "--modes direct,listen" }
+          - { model: parakeet-v3, part: "1", args: "--modes direct,listen" }
     steps:
       - uses: actions/checkout@v4
         with:
@@ -133,13 +139,10 @@ jobs:
       - name: Data and model (pinned, SHA-256)
         run: python3 -I examples/ssh/tools/speech_eval.py fetch --dir "$RUNNER_TEMP/eval" --data asr --models silero,${{ matrix.model }}
       - name: Words
-        # The app's own model also as Vox heard up to 1.53, to compare.
-        run: >
-          python3 -I examples/ssh/tools/speech_eval.py asr --dir "$RUNNER_TEMP/eval" --model ${{ matrix.model }} --n 120
-          --modes ${{ matrix.model == 'parakeet-v2-app' && 'direct,listen,before' || 'direct,listen' }}
+        run: python3 -I examples/ssh/tools/speech_eval.py asr --dir "$RUNNER_TEMP/eval" --model ${{ matrix.model }} ${{ matrix.args }}
       - uses: actions/upload-artifact@v4
         with:
-          name: result-asr-${{ matrix.model }}
+          name: result-asr-${{ matrix.model }}-${{ matrix.part }}
           path: ${{ runner.temp }}/eval/results
 
   speakers:

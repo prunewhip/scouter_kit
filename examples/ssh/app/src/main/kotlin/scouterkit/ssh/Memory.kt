@@ -176,10 +176,11 @@ object Memory {
     private fun write(c: Context, conv: ListenDb.Conversation, m: LlmModels.Model, picked: Boolean, on: (Float) -> Unit): Boolean {
         val db = ListenDb.get(c)
         val names = db.names()
+        val named = if (picked) emptySet() else db.personList().map { it.first }.toSet()
         val said = MemoryNotes.worth(db.linesOf(conv.id).map { l ->
             val who = l.person.ifEmpty { l.voice }
             MemoryNotes.Said(l.id, l.start, l.end, who, names[who] ?: "", l.text)
-        }, if (picked) emptySet() else db.personList().map { it.first }.toSet())
+        }, named)
         if (said.isEmpty()) {
             db.dropMoments(conv.id, emptySet())
             db.setNoted(conv.id, -1L, "")
@@ -195,7 +196,7 @@ object Memory {
             val to = ch.last().at
             var title = have.firstOrNull { it.started == from && it.ended == to }?.title
             if (title == null) {
-                val notes = ask(c, m, ch) ?: return false
+                val notes = ask(c, m, ch, named) ?: return false
                 db.saveMoment(conv.id, from, to, notes, ch.map { it.who }.filter { it.isNotEmpty() }.toSet())
                 changes.incrementAndGet()
                 title = notes.title
@@ -227,8 +228,9 @@ object Memory {
     }
 
     // A chapter's notes. Null: it is time to end.
-    private fun ask(c: Context, m: LlmModels.Model, chapter: List<MemoryNotes.Said>): MemoryNotes.Notes? {
+    private fun ask(c: Context, m: LlmModels.Model, chapter: List<MemoryNotes.Said>, named: Set<String>): MemoryNotes.Notes? {
         val user = MemoryNotes.prompt(chapter)
+        val thinks = m.thinks && m.prefill.isEmpty() // then its answer cannot be opened for it
         var tries = 0
         while (ready(c)) {
             val t0 = SystemClock.elapsedRealtime()
@@ -240,8 +242,9 @@ object Memory {
                     // Someone who came between "ready" and here sees atWork, or is seen by busy: one of the two waits.
                     left = aside || stopped || Llm.busy.get() > 0
                     if (left) null else answers.firstOrNull { it.first in user }?.second ?: Llm.chat(c, m, MemoryNotes.SYSTEM, user,
-                        maxTokens = if (m.thinks && m.prefill.isEmpty()) 2500 else 700, temp = if (tries == 0) 0.2f else 0.5f,
-                        onText = { if (aside || stopped) Llm.stop(m) })
+                        maxTokens = if (thinks) 2500 else 700, temp = if (tries == 0) 0.2f else 0.5f,
+                        onText = { if (aside || stopped) Llm.stop(m) }, opening = if (thinks) "" else MemoryNotes.OPENING)
+                        ?.let { if (thinks || it.isEmpty()) it else "${MemoryNotes.OPENING} $it" }
                 }
             } finally {
                 atWork = null
@@ -254,9 +257,9 @@ object Memory {
             }
             // By itself it works half the time, so the phone stays cool.
             if (!asked) restUntil = SystemClock.elapsedRealtime() + minOf(60_000L, SystemClock.elapsedRealtime() - t0)
-            MemoryNotes.read(answer, chapter, Speakers.ME)?.let { return it }
-            // Nothing usable twice: the conversation keeps its first words as a title.
-            if (++tries == 2) return MemoryNotes.Notes(MemoryNotes.short(chapter.first().text, 60), "", emptyList())
+            MemoryNotes.read(answer, chapter, Speakers.ME, named)?.let { return it }
+            // Nothing usable twice: what can be told without it.
+            if (++tries == 2) return MemoryNotes.plainly(chapter, Speakers.ME, named)
         }
         return null
     }
@@ -293,6 +296,14 @@ object Memory {
         return fresh
     }
 
+    // The promises still open, made since then. One a conversation's notes have for the very day it was made ("I'll get milk
+    // on the way home") is let go two days later.
+    fun stillOpen(db: ListenDb, since: Long): List<List<ListenDb.Memo>> {
+        val now = System.currentTimeMillis()
+        return grouped(db.promises(since).filter { it.moment == 0L || it.due == 0L || MemoryNotes.daysTo(it.due, it.at) > 0 ||
+            MemoryNotes.daysTo(it.due, now) >= -2 })
+    }
+
     // Promises said more than once are one: each group's newest first.
     fun grouped(list: List<ListenDb.Memo>): List<List<ListenDb.Memo>> {
         val out = ArrayList<ArrayList<ListenDb.Memo>>()
@@ -314,18 +325,22 @@ object Memory {
         val db = ListenDb.get(c)
         val moments = db.moments(0L, Long.MAX_VALUE)
         val out = ArrayList<Found>()
-        val asVector = if (words.size >= 2 && Settings(c).listenMeaning && moments.any { it.vec != null }) Llm.vector(c, query, true) else null
+        val fits = moments.associate { it.id to MemoryNotes.fit(words, it.title + " " + it.gist) }
+        for (k in db.memos()) {
+            val fit = MemoryNotes.fit(words, k.text)
+            if (fit >= 0.6) out += Found(null, k, fit + if (k.kind == MemoryNotes.PIN) 0.3 else 0.1)
+        }
+        // One word alone: by its meaning only when no note has the word itself.
+        val known = out.isNotEmpty() || fits.values.any { it >= 0.5 }
+        val asVector = if ((words.size >= 2 || !known) && Settings(c).listenMeaning && moments.any { it.vec != null })
+            Llm.vector(c, query, true) else null
         val near = HashMap<Long, Float>()
         if (asVector != null) for (m in moments) m.vec?.takeIf { it.size == 260 }?.let { near[m.id] = Llm.dot(asVector, it) }
         val floor = maxOf(0.30f, (near.values.maxOrNull() ?: 1f) - 0.08f)
         for (m in moments) {
-            val fit = MemoryNotes.fit(words, m.title + " " + m.gist)
+            val fit = fits[m.id] ?: 0.0
             val like = near[m.id]?.takeIf { it >= floor } ?: 0f
             if (fit >= 0.5 || like > 0f) out += Found(m, null, (if (fit >= 0.5) fit else 0.0) + like)
-        }
-        for (k in db.memos()) {
-            val fit = MemoryNotes.fit(words, k.text)
-            if (fit >= 0.6) out += Found(null, k, fit + if (k.kind == MemoryNotes.PIN) 0.3 else 0.1)
         }
         return out.sortedByDescending { it.score }.take(limit)
     }
@@ -373,7 +388,7 @@ object Memory {
         val db = ListenDb.get(c)
         val names = db.names()
         val day = SimpleDateFormat("EEE MMM d", Locale.US)
-        val open = grouped(db.promises(System.currentTimeMillis() - 30 * DAY_MS)).map { it[0] }
+        val open = stillOpen(db, System.currentTimeMillis() - 30 * DAY_MS).map { it[0] }
             .filter { keep(setOf(it.who)) || (it.who == Speakers.ME && Speakers.ME !in names) }.take(40)
         return open.map { "[said ${day.format(Date(it.at))}] " + row(it, names) + " (still open)" } +
             db.pins().take(20).map { "[kept ${day.format(Date(it.at))}] " + row(it, names) }

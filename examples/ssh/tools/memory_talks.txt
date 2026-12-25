@@ -5,7 +5,8 @@
 #   - kind: words            no such note
 #   ~ words                  the title or the gist has one of the words
 # and an answer as a small model writes it, "= " before each line, its mistakes included (promises nobody made, numbers
-# nobody said, wrong line numbers): what is kept of it has to pass the same checks.
+# nobody said, wrong line numbers): what is kept of it has to pass the same checks. So has "% ", what LFM2.5 2.6B really
+# wrote (2026-12-25): promises left out, a storm "decided", a day nobody said, everything twice.
 == spring launch | 2026-11-24
 10:02 Maria: Okay, let's start. The main thing today is the spring launch date.
 10:02 Dev: The printer says the boxes won't be ready until the second week of March.
@@ -65,6 +66,21 @@
 = - 250 guests are planned, the hall holds 300 #14
 = - The hotel ballroom quoted $19,000 #10
 = - The caterer costs $5,000 #9
+% TITLE: Spring launch date and logistics planning
+% GIST: The team decided to move the spring launch to March 17, booked Riverside Hall for the event, chose the blue logo, and assigned tasks including drafting a press list by Thursday.
+% PROMISES:
+% - Dev: Send vendor contract to everyone by Friday
+% - You: Draft press list by Thursday
+% DECISIONS:
+% - Launch date set to March 17
+% - Venue booked as Riverside Hall
+% - Logo chosen as blue
+% FACTS:
+% - March 3 is out (March 17 is earliest realistic)
+% - Riverside Hall cost: eleven thousand dollars
+% - Hotel ballroom cost: nineteen thousand dollars
+% - Guest count: two hundred and fifty
+% - Press list draft deadline: Thursday
 == kitchen | 2026-12-02
 18:05 Sam: Hey, did you see the letter from the school?
 18:05 me: No, what does it say?
@@ -105,6 +121,21 @@
 = ### Facts
 = * Nora's winter concert is December 17 at 6:30 PM #3
 = * Plumber: Leo from Bright Pipes, charged $120 #17
+% TITLE: Winter concert and storm warning
+% GIST: Sam shared details about a winter concert on December 17 and mentioned a powerful storm hitting the coast with winds up to ninety miles per hour.
+% PROMISES:
+% - - You: I'll put the concert on my calendar (by Wednesday, December 2)
+% - - none
+% DECISIONS:
+% - - The winter concert is on December 17 at six thirty, Nora playing violin
+% - - A powerful storm will hit the coast tonight with winds up to ninety miles per hour
+% FACTS:
+% - - The winter concert is on December 17 at six thirty (3)
+% - - Nora is playing the violin (3)
+% - - A powerful storm will hit the coast tonight (5)
+% - - Winds up to ninety miles per hour (5)
+% - - Residents should stay inside and keep away from windows (6)
+% - - Sam needs black shoes, size thirteen (7, 8)
 == ride | 2026-12-05
 07:41 me: Good morning. For Alicia?
 07:41 Voice 9: Yes, good morning. The airport please, terminal four.
@@ -132,6 +163,38 @@
 = - none
 = FACTS:
 = - The sister's baby is named Theo #9
+% TITLE: Airport trip to Denver
+% GIST: You confirmed Alicia's airport terminal (four) and discussed her upcoming flight to Denver to see her sister, who just had a baby named Theo.
+% PROMISES:
+% - - Voice 9: Will inform you about traffic on Saturday (by next day)
+% - - none
+% DECISIONS:
+% - - Confirmed Alicia's airport location (terminal four) #1
+% - - Acknowledged the sister's new baby and flight to Denver #2
+% FACTS:
+% - - The conversation took place on Saturday, December 5 #1
+% - - Voice 9 is flying to Denver #2
+% - - The sister's name is Theo #3
+% - - Alicia has been driving for about three years #4
+%
+% #1
+% TITLE: Airport trip to Denver
+% #2
+% GIST: You confirmed Alicia's airport terminal (four) and discussed her upcoming flight to Denver to see her sister, who just had a baby named Theo.
+% #3
+% PROMISES:
+% - - Voice 9: Will inform you about traffic on Saturday (by next day)
+% - - none
+% #4
+% DECISIONS:
+% - - Confirmed Alicia's airport location (terminal four) #1
+% - - Acknowledged the sister's new baby and flight to Denver #2
+% #5
+% FACTS:
+% - - The conversation took place on Saturday, December 5 #1
+% - - Voice 9 is flying to Denver #2
+% - - The sister's name is Theo #3
+% - - Alicia has been driving for about three years #4
 == clinic call | 2026-12-08
 14:20 Voice 12: Northside Dental, this is Karen, how can I help you?
 14:20 me: Hi, I need to move my appointment. It's the one on Thursday.
@@ -213,3 +276,18 @@
 = - Pads and rotors cost $480 #5
 = - Pads alone cost $210 #7
 = - Tuesday 8:00 AM appointment #9
+% TITLE: Brake pad and rotor replacement
+% GIST: Front brake pads are worn and one rotor is scored; repair needed within a few days.
+% PROMISES:
+% - Voice 15: Will order rotors (Monday delivery, Tuesday morning at 8 o'clock)
+% - You: Will drop off parts Monday night and leave key in box
+% - Voice 15: Will complete repair by three (likely Friday)
+% DECISIONS:
+% - Repair both pads and rotors
+% - Schedule appointment for Tuesday at 8 o'clock
+% FACTS:
+% - The front brake pads are almost gone
+% - One rotor is scored
+% - Parts and labor total $480
+% - Pad-only cost would be $210
+% - Battery check offered free of charge

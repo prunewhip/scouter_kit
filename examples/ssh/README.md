@@ -555,8 +555,9 @@ with the app in the back.
   known, Me or a new name; holding a line offers "Who said this…" for that line alone.
   Memory (`Memory.kt`, `MemoryNotes.kt`, `MemoryPage.kt`): conversations that are over are written up on the phone by the
   2.6B model (else the best there is), in chapters of about 3,000 tokens: a title, the gist, promises (whose, by when),
-  decisions, facts. Each note is tied to the line it came from; what no line says is dropped, a number nobody said is
-  replaced by the line's own words, a promise is given to the one who made it or to nobody. By itself only while the phone
+  decisions, facts. Each note is tied to the line it came from; what no line says is dropped, a number or a day nobody said
+  is replaced by the line's own words, a promise is given to the one who made it or to nobody, and one with its day ("I'll
+  call him tomorrow") is kept in the speaker's words even when the model leaves it out. By itself only while the phone
   charges with its screen off, cool and silent, half the time, the last two weeks (or all); "Write now" at once. Someone
   asking or looking has the first call on the model. The page: search (notes, then lines), what waits, open promises to
   tick off, things kept ("hey vox, remember that …", typed, or a line held), every day's conversations; a note opens the

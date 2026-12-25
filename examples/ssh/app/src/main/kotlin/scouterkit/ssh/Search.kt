@@ -58,7 +58,9 @@ object Search {
         val db = ListenDb.get(c)
         val byWords = db.searchRanked(query, 200)
         val content = query.lowercase(Locale.US).split(Regex("[^\\p{L}\\p{N}]+")).filter { it.length > 1 && it !in STOP }
-        val byMeaning = if (content.size >= 2 && Settings(c).listenMeaning) meaning(c, query) else emptyList()
+        // One word alone is looked for by its meaning when no line has the word itself ("dentist": the dental office).
+        val byMeaning = if ((content.size >= 2 || (content.size == 1 && byWords.isEmpty())) && Settings(c).listenMeaning)
+            meaning(c, query) else emptyList()
         val score = HashMap<Long, Double>()
         for ((r, id) in byWords.withIndex()) score[id] = (score[id] ?: 0.0) + 1.0 / (60 + r)
         for ((r, id) in byMeaning.withIndex()) score[id] = (score[id] ?: 0.0) + 1.0 / (60 + r)

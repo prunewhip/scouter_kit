@@ -1290,13 +1290,12 @@ class MainActivity : Activity() {
         val live = LiveModel.ready(this)
         liveModelText.text = when {
             !VoiceModel.available -> "This build has no speech engine."
-            LiveModel.unpacking -> "Unpacking…"
-            LiveModel.progress >= 0 -> "Downloading… ${mb(LiveModel.progress)} of ${mb(LiveModel.SIZE)}"
+            LiveModel.progress >= 0 -> "Downloading… ${mb(LiveModel.progress)} of ${mb(LiveModel.bytes)}"
             live -> "Parakeet live (NVIDIA, 0.6B, words every 240 ms) · ${if (Recognizers.loaded) "loaded" else "on this phone"}"
             LiveModel.problem != null -> "Not downloaded: ${LiveModel.problem}"
             VoiceModel.ready(this) -> "Optional: voice control already works with the model above; this one writes words " +
-                "as they are said · ${mb(LiveModel.SIZE)}"
-            else -> "Not downloaded yet · ${mb(LiveModel.SIZE)}, Wi-Fi is best"
+                "as they are said · ${mb(LiveModel.bytes)}"
+            else -> "Not downloaded yet · ${mb(LiveModel.bytes)}, Wi-Fi is best"
         }
         liveButton.visibility = if (VoiceModel.available && LiveModel.progress < 0) View.VISIBLE else View.GONE
         liveButton.text = if (live) "Delete" else "Download"
@@ -1964,8 +1963,8 @@ class MainActivity : Activity() {
     private fun downloadLive() {
         if (LiveModel.progress >= 0) return
         dialog().setTitle("Download the live speech model?")
-            .setMessage("${LiveModel.SIZE / 1_000_000} MB (NVIDIA's Parakeet, streaming) from GitHub, checked by its SHA-256, " +
-                "then unpacked on the phone. Wi-Fi is best. It goes on where it stopped if interrupted.")
+            .setMessage("${LiveModel.bytes / 1_000_000} MB (NVIDIA's Parakeet, streaming) from Hugging Face, each file checked. " +
+                "Wi-Fi is best. It goes on where it stopped if interrupted.")
             .setPositiveButton("Download") { _, _ ->
                 LiveModel.progress = 0
                 Thread {

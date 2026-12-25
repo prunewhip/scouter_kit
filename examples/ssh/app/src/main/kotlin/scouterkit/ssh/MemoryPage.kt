@@ -62,7 +62,7 @@ class MemoryPage(private val a: Activity, private val models: () -> Unit,
     private val sections = column()
     private val found = column()
     private val search = input("Search what was said and noted…", EditorInfo.IME_ACTION_SEARCH) { find() }
-    private val add = input("The gate code is 4521, or: call the plumber Friday", EditorInfo.IME_ACTION_DONE) { keep(MemoryNotes.PIN) }
+    private val add = input("The gate code is 4521", EditorInfo.IME_ACTION_DONE) { keep(MemoryNotes.PIN) }
     private var progText: TextView? = null
     private var progBar: Progress? = null
     private var data: Data? = null
@@ -203,7 +203,7 @@ class MemoryPage(private val a: Activity, private val models: () -> Unit,
             moments = db.moments(from, Long.MAX_VALUE)
         }
         // Promises for the days around now first, by day; then the others, newest first.
-        val open = Memory.grouped(db.promises(now - 60 * DAY))
+        val open = Memory.stillOpen(db, now - 60 * DAY)
         val soon = open.filter { due(it) > now - 7 * DAY && due(it) < now + 7 * DAY }.sortedBy { due(it) }
         return Data(waiting.size, if (m == null) 0L else waiting.sumOf { Memory.estimateMs(a, m, it.second) }, m != null, db.names(),
             db.personList().map { it.first to it.second.ifBlank { "Unnamed" } }, soon + open.filter { it !in soon }, db.pins(), moments,
@@ -501,7 +501,11 @@ class MemoryPage(private val a: Activity, private val models: () -> Unit,
                 if (query != q) return@post
                 found.removeAllViews()
                 found.addView(a.chipRow(a.chip("‹ Everything", false) { clear() }))
-                if (notes.isEmpty() && lines.isEmpty()) found.addView(faint("Nothing found for “$q”."))
+                if (notes.isEmpty() && lines.isEmpty()) {
+                    found.addView(faint("Nothing found for “$q”."))
+                    if (LlmModels.usable() && !LlmModels.ready(a, LlmModels.EMBED)) found.addView(a.banner("spark",
+                        "Vox can search by meaning too (“dentist” finds the dental office): EmbeddingGemma.", "Get it") { models() })
+                }
                 val memos = notes.mapNotNull { it.memo }
                 if (memos.isNotEmpty()) {
                     val c = a.card()
@@ -615,6 +619,7 @@ class MemoryPage(private val a: Activity, private val models: () -> Unit,
             setPadding(a.dp(2), a.dp(6), 0, 0)
         })
         var goal: View? = null
+        val single = t.parts.size == 1 // its title and times are the conversation's, just above
         for (p in t.parts) {
             val key = p.lines.firstOrNull()?.start ?: p.moment?.started ?: 0L
             val at = if (target != 0L) p.lines.indexOfFirst { it.id == target } else -1
@@ -624,8 +629,10 @@ class MemoryPage(private val a: Activity, private val models: () -> Unit,
             val card = column()
             p.moment?.let { m ->
                 val box = a.card()
-                box.addView(a.caps(clock(m.started) + " – " + clock(m.ended), Ui.FAINT, 10f))
-                box.addView(a.text(m.title.ifEmpty { "Conversation" }, 16.5f, Ui.TEXT, Ui.BOLD).apply { setPadding(0, a.dp(3), 0, 0) })
+                if (!single) {
+                    box.addView(a.caps(clock(m.started) + " – " + clock(m.ended), Ui.FAINT, 10f))
+                    box.addView(a.text(m.title.ifEmpty { "Conversation" }, 16.5f, Ui.TEXT, Ui.BOLD).apply { setPadding(0, a.dp(3), 0, 0) })
+                }
                 if (m.gist.isNotEmpty()) box.addView(a.text(m.gist, 14.5f, Ui.TEXT).apply { setPadding(0, a.dp(2), 0, 0) })
                 for ((kind, label) in listOf(MemoryNotes.PROMISE to "promises", MemoryNotes.DECISION to "decisions", MemoryNotes.FACT to "facts")) {
                     val list = p.items.filter { it.kind == kind }

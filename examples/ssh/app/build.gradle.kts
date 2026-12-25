@@ -131,6 +131,4 @@ tasks.named("preBuild") { dependsOn(copyAssets, copyRes) }
 dependencies {
     implementation("com.github.mwiede:jsch:2.28.8")
     implementation("org.bouncycastle:bcprov-jdk18on:1.86") // ed25519 and curve25519 for JSch on Android
-    // Voice control's live speech model comes as a .tar.bz2 (sherpa-onnx's release): unpacked in the app
-    implementation("org.apache.commons:commons-compress:1.27.1")
 }

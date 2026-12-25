@@ -10,111 +10,55 @@ import com.k2fsa.sherpa.onnx.OnlineRecognizerConfig
 import com.k2fsa.sherpa.onnx.OnlineStream
 import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
 import com.k2fsa.sherpa.onnx.Vad
-import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
-import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
-import java.io.BufferedInputStream
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
-import java.security.MessageDigest
 
 // The live speech model for voice control: NVIDIA's Parakeet unified 0.6B, streaming in 240 ms chunks (NeMo, int8,
-// as sherpa-onnx converted it; CC-BY-4.0): words come while they are said. One archive of sherpa-onnx's release
-// (~500 MB, checked by its SHA-256), unpacked into the app's files (only the four files used).
+// as sherpa-onnx converted it; CC-BY-4.0): words come while they are said. Its files (663 MB) at a commit, each checked
+// by its SHA-256: sherpa-onnx's release page replaces its archives (2026-12-25, with the weights in a file of their own).
 object LiveModel {
     const val NAME = "sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-streaming-240ms"
-    private const val URL_ = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/$NAME.tar.bz2"
-    const val SIZE = 501358456L
-    private const val SHA256 = "dead05a9149f6f02d373f3eb4553c74af4f189ff74889b5e210b35ca102655da"
-    private val FILES = listOf("encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt")
+    private const val HF = "https://huggingface.co/csukuangfj2/$NAME/resolve/188005017eb5516adf14e7355fbd919e6a36d704"
+    private val parts = listOf(
+        VoiceModel.Part("encoder.int8.onnx", "$HF/encoder.int8.onnx", 654046150, "73daf5bbfdf5523f6feb772fddc6b155c78992b893a2fb497b97aaac0c9121de"),
+        VoiceModel.Part("decoder.int8.onnx", "$HF/decoder.int8.onnx", 7257777, "34fea72425d2506600772ba191a6d3f99c0710abdb68d9a3dc89fa8cb2aa473a"),
+        VoiceModel.Part("joiner.int8.onnx", "$HF/joiner.int8.onnx", 1735860, "869f43f7d24595c55581ad3bf249a935fb8a71389fbdaa7504b9f46f93140f8a"),
+        VoiceModel.Part("tokens.txt", "$HF/tokens.txt", 8952, "dc0b4584ab2e4ddbf888425c076c61b736e7356a015250db7d307e6f1a8188ff"),
+    )
+    val bytes = parts.sumOf { it.size }
 
-    @Volatile var progress = -1L // bytes while downloading (then SIZE while unpacking), else -1
-    @Volatile var unpacking = false
+    @Volatile var progress = -1L // bytes in place while downloading, else -1
     @Volatile var problem: String? = null
 
     fun dir(c: Context) = File(c.filesDir, "voice/$NAME")
     fun file(c: Context, name: String) = File(dir(c), name)
-    fun ready(c: Context) = File(dir(c), ".complete").exists() && FILES.all { file(c, it).length() > 0 }
+    // Marked when whole: also one unpacked from the archive (up to 1.53), whatever its files' sizes.
+    fun ready(c: Context) = File(dir(c), ".complete").exists() && parts.all { file(c, it.name).length() > 0 }
 
-    // Downloads (going on from a partial archive), checks and unpacks; blocks. Null when ready, else why not.
+    // What is missing, going on from a partial file; blocks. Null when ready, else why not.
     fun download(c: Context): String? {
         problem = null
-        try {
-            if (ready(c)) return null
-            val d = dir(c)
-            d.mkdirs()
-            val part = File(c.filesDir, "voice/$NAME.tar.bz2.part")
-            if (part.length() > SIZE) part.delete()
-            var have = part.length()
-            if (have < SIZE) {
-                val conn = URL(URL_).openConnection() as HttpURLConnection
-                conn.connectTimeout = 20000
-                conn.readTimeout = 30000
-                conn.instanceFollowRedirects = true
-                if (have > 0) conn.setRequestProperty("Range", "bytes=$have-")
-                val code = conn.responseCode
-                if (code !in 200..299) throw IllegalStateException("the server answered $code")
-                val append = have > 0 && code == 206
-                if (!append) have = 0
-                conn.inputStream.use { input ->
-                    java.io.FileOutputStream(part, append).use { out ->
-                        val buf = ByteArray(256 * 1024)
-                        while (true) {
-                            val n = input.read(buf)
-                            if (n < 0) break
-                            out.write(buf, 0, n)
-                            have += n
-                            progress = have
-                        }
-                    }
-                }
+        return try {
+            if (!ready(c)) {
+                oldArchive(c).delete()
+                VoiceModel.fetch(dir(c), parts) { progress = it }
+                File(dir(c), ".complete").writeText(NAME)
             }
-            if (part.length() != SIZE || sha256(part) != SHA256) {
-                part.delete()
-                throw IllegalStateException("the model did not arrive whole (size or SHA-256): try again")
-            }
-            unpacking = true
-            progress = SIZE
-            TarArchiveInputStream(BZip2CompressorInputStream(BufferedInputStream(part.inputStream(), 1 shl 20))).use { tar ->
-                while (true) {
-                    val e = tar.nextEntry ?: break
-                    val name = e.name.substringAfterLast('/')
-                    if (e.isDirectory || name !in FILES) continue
-                    val tmp = File(d, "$name.tmp")
-                    tmp.outputStream().use { tar.copyTo(it, 1 shl 20) }
-                    if (!tmp.renameTo(File(d, name))) throw IllegalStateException("$name: cannot keep it")
-                }
-            }
-            if (!FILES.all { file(c, it).length() > 0 }) throw IllegalStateException("the archive lacked a file")
-            File(d, ".complete").writeText(NAME)
-            part.delete()
-            return null
+            null
         } catch (e: Exception) {
             problem = e.message ?: "the download stopped"
-            return problem
+            problem
         } finally {
             progress = -1
-            unpacking = false
         }
     }
 
     fun delete(c: Context) {
         dir(c).deleteRecursively()
-        File(c.filesDir, "voice/$NAME.tar.bz2.part").delete()
+        oldArchive(c).delete()
     }
 
-    private fun sha256(f: File): String {
-        val md = MessageDigest.getInstance("SHA-256")
-        f.inputStream().use { input ->
-            val buf = ByteArray(1 shl 20)
-            while (true) {
-                val n = input.read(buf)
-                if (n < 0) break
-                md.update(buf, 0, n)
-            }
-        }
-        return md.digest().joinToString("") { "%02x".format(it) }
-    }
+    // A download stopped half way before 1.54: up to 500 MB nothing would use.
+    private fun oldArchive(c: Context) = File(c.filesDir, "voice/$NAME.tar.bz2.part")
 }
 
 // Live speech to text: samples in (16 kHz mono, any block size), the words so far (partial) and each phrase when it
