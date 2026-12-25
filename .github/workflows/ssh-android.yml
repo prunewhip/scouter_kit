@@ -205,11 +205,16 @@ jobs:
             examples/ssh/termux/scouter.sh
 
   # The app on an Android emulator: its emulated flavour (two emulated arms inside the app, no glasses), each screen
-  # opened and scrolled, saved as PNGs (artifact vox-tour) to look at; a crash on the way fails the run.
+  # opened and scrolled, saved as PNGs (artifacts vox-tour-*) to look at; a crash on the way fails the run. Radio Kiri,
+  # whose ear is slow there, has an emulator of its own.
   tour:
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 80
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [app, kiri]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -224,6 +229,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: Radio Kiri's ear, as the app downloads it (checked by SHA-256)
+        if: matrix.part == 'kiri'
         run: |
           mkdir -p "$RUNNER_TEMP/ear" && cd "$RUNNER_TEMP/ear"
           sv=https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/2365baeacb507f821a0c8120fcee3d484dba7a07
@@ -236,6 +242,8 @@ jobs:
           echo "KIRI_EAR=$RUNNER_TEMP/ear" >> "$GITHUB_ENV"
       - name: The tour (Android 14, x86_64 with ARM translation, Pixel 6)
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        env:
+          PART: ${{ matrix.part }}
         with:
           api-level: 34
           target: google_apis
@@ -247,5 +255,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: vox-tour
+          name: vox-tour-${{ matrix.part }}
           path: ${{ runner.temp }}/tour
