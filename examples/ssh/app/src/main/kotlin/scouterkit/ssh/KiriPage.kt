@@ -304,7 +304,7 @@ class KiriPage(private val a: Activity) {
         val to = when {
             at >= 0 -> at + step
             step < 0 -> KiriState.lastLesson
-            else -> KiriPlayer.done?.lesson?.takeIf { it >= 0 }?.plus(1) ?: KiriBook.lessons.indices.firstOrNull { !KiriState.knows(it) } ?: 0
+            else -> KiriPlayer.done?.lesson?.takeIf { it >= 0 }?.plus(1) ?: KiriState.new.takeIf { it >= 0 } ?: max(KiriState.place, 0)
         }
         return to.takeIf { it in KiriBook.lessons.indices }
     }
@@ -406,6 +406,7 @@ class KiriPage(private val a: Activity) {
 
     private fun ended(d: KiriDrive): Says {
         if (d.lesson == KiriDrive.SINGS) return Says("What a show!", "Tap for more", small = "Every song you know, sung.")
+        if (d.lesson >= 0 && !d.played && !KiriState.knows(d.lesson)) return Says("Lesson ${d.lesson + 1}", "Skipped through", small = "So it isn't ticked yet. The arrow takes you back to it, or on.")
         if (d.results.isEmpty()) return sum(d, if (d.mine.values.any { it }) "Said from memory! Tap for more" else "Done. Tap for more")
         val yes = d.results.values.count { it }
         val no = d.results.filter { !it.value }.keys.map { named(it) }.distinct()
@@ -582,7 +583,7 @@ class KiriPage(private val a: Activity) {
             "Hands-free" to "Turn it on in the Menu before you drive, and at the bell you just say it. No button. Nothing heard? It waits for Next, as always.",
             "Sing-along" to "All your songs, back to back, no questions. Next and Back go from song to song.",
             "Next lesson, now" to "Press Next three times, quickly.",
-            "Quizzes and tests" to "Four questions after each lesson, only about that lesson. A test after each part. Quiz me asks about everything. Your grades are in Progress.",
+            "Quizzes and tests" to "A lesson only asks about itself and the ones before it. Four questions at its end. A test after each part. Quiz me asks about the lessons up to the one you're at. Your grades are in Progress.",
             "It misheard me" to "Marked wrong, but you said it right? Tap it. You go on, with no points, and that question is left out of your grade. Honest practice.",
             "Polite, then plain" to "First the polite Japanese of the inn. Then Hana, Ren's friend, says the same things the plain way, the way anime does.")) {
             addView(word(what, 17f, INK, SERIF, false), wide(top = 14))
@@ -605,7 +606,7 @@ class KiriPage(private val a: Activity) {
             }
         }, wide(top = 10))
         item("All lessons", "The whole list. Tap one to start it") { lessons() }
-        if (KiriState.learned > 0) item("Quiz me", "Questions about everything you've learned") {
+        if (KiriState.learned > 0) item("Quiz me", KiriState.place.let { if (it > 0) "Questions from lessons 1 to ${it + 1}" else "Questions from lesson 1" }) {
             back()
             KiriPlayer.quiz(a)
         }

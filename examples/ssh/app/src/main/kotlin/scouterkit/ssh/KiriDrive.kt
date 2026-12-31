@@ -253,7 +253,21 @@ object KiriState {
             old.getOrNull(if (j.has("last")) j.optInt("last") else done.size - 1)?.let { j.put("last", it) } ?: j.remove("last")
             j.remove("lessons")
         }
-        j.put("v", 5)
+        // Pressing Next through a lesson used to count as playing it: those without a trace of it are not ticked any more.
+        if (j.optInt("v") < 6) {
+            val all = strings("done")
+            val taken = list("quizzes").let { a -> List(a.length()) { a.getJSONObject(it).optString("of") } }
+            val pieces = obj(j, "pieces").let { o -> o.keys().asSequence().filter { o.getJSONObject(it).optInt("tries") > 0 }.map { it.substringBefore('/') }.toSet() }
+            val kept = all.filter { k ->
+                val p = obj(j, "phrases").optJSONObject(k)
+                val days = p?.optJSONObject("days")?.let { x -> x.keys().asSequence().map { x.getInt(it) }.toList() }.orEmpty()
+                KiriWay.trace((p?.optInt("tries") ?: 0) + if (k in pieces) 1 else 0, taken.count { it == k }, days.sum(), days.size)
+            }
+            j.put("done", JSONArray(kept))
+            (j.optString("last").takeIf { it in kept } ?: kept.lastOrNull())?.let { j.put("at", it).put("passed", true) }
+            if (kept.size < all.size) Log.i(ScouterService.TAG, "kiri: ${all.size - kept.size} lessons were only skipped through: not ticked any more")
+        }
+        j.put("v", 6)
         file = f
     }
 
@@ -287,24 +301,22 @@ object KiriState {
 
     val learned: Int // the lanterns lit
         @Synchronized get() = done.size
-    val new: Int // what comes next: the lessons of a part in order, its test, the next part; then those left out; then practice
-        @Synchronized get() {
-            for ((n, u) in KiriBook.units.withIndex()) {
-                u.keys.firstOrNull { it !in done && it !in skipped }?.let { k -> return KiriBook.lessons.indexOfFirst { it.key == k } }
-                if (testDue(n)) return KiriDrive.TEST - n
-            }
-            return KiriBook.lessons.indexOfFirst { it.key !in done }.takeIf { it >= 0 } ?: KiriDrive.PRACTICE
-        }
+    val place: Int // the lesson begun last, picked or in its turn: what is asked, and what comes next, goes by it; -1: none yet
+        @Synchronized get() = KiriBook.lessons.indexOfFirst { it.key == j.optString("at") }
+    val new: Int // what comes next: the lesson after that one, or the test of its part; at the end those left out; then practice
+        @Synchronized get() = KiriWay.next(place, j.optBoolean("passed"), KiriBook.lessons.size, played, parts, tested).let { it.lesson ?: it.test?.let { n -> KiriDrive.TEST - n } ?: KiriDrive.PRACTICE }
 
-    private fun testDue(n: Int) = KiriBook.units[n].keys.count { it in done } >= 2 && unit(n) !in strings("tested")
+    private val parts: List<IntRange> // the lessons of each part, by their place
+        get() = KiriBook.units.map { u -> u.keys.map { k -> KiriBook.lessons.indexOfFirst { it.key == k } }.let { it.min()..it.max() } }
+    private val tested: List<Int>
+        get() = KiriBook.units.indices.filter { unit(it) in strings("tested") }
     private fun unit(n: Int) = "unit$n"
 
-    // The lesson is the last one of its part that was missing: its test comes next.
+    // The lesson is the last one of its part: its test comes next.
     @Synchronized
     fun lastOfPart(lesson: Int): Boolean {
-        val k = KiriBook.lessons.getOrNull(lesson)?.key ?: return false
-        val n = KiriBook.units.indexOfFirst { k in it.keys }
-        return n >= 0 && unit(n) !in strings("tested") && KiriBook.units[n].keys.all { it == k || it in done || it in skipped } && KiriBook.units[n].keys.count { it == k || it in done } >= 2
+        val n = parts.indexOfFirst { it.last == lesson }
+        return n >= 0 && KiriWay.testDue(n, played + lesson, parts, tested)
     }
 
     val lastLesson: Int // the one Back and "Repeat lesson" play; -1: none yet
@@ -317,15 +329,16 @@ object KiriState {
     fun skip(lesson: Int) {
         if (lesson in KiriDrive.TESTS) KiriBook.units.indices.firstOrNull { KiriDrive.TEST - it == lesson }?.let { if (unit(it) !in strings("tested")) list("tested").put(unit(it)) }
         val k = KiriBook.lessons.getOrNull(lesson)?.key ?: return
-        if (k in done || k in skipped) return
-        list("skipped").put(k)
+        j.put("passed", true)
+        if (k !in done && k !in skipped) list("skipped").put(k)
         version++
         save()
     }
 
-    // The phrases to practice and to ask for: of the lessons played to their end, never of one that was left. Never none.
+    // The phrases to practice and to ask for: of the lessons played to their end, never of one that was left, and none
+    // behind that place (the one the player is at). Never none.
     @Synchronized
-    fun met(): List<String> = KiriBook.lessons.map { it.key }.filter { it in done }.ifEmpty { listOf(KiriBook.lessons[0].key) }
+    fun met(upTo: Int = place): List<String> = KiriWay.within(played, upTo).ifEmpty { listOf(0) }.map { KiriBook.lessons[it].key }
 
     val light: Int
         @Synchronized get() = j.optInt("light") // the points
@@ -386,13 +399,14 @@ object KiriState {
     val auto: Int
         @Synchronized get() = if (readyForNew()) new else if (j.optBoolean("sing") && singable) KiriDrive.SINGS else KiriDrive.PRACTICE
     val singable: Boolean // two songs make a sing-along
-        @Synchronized get() = learned >= 2
+        @Synchronized get() = met().size >= 2
 
     // A new phrase by itself: one a day, after a practice drive of the last one, and not while that one is still hard:
     // it was said from memory once, or three practice drives went by.
     @Synchronized
     fun readyForNew(): Boolean {
         if (new < 0) return new in KiriDrive.TESTS
+        if (place >= 0 && !j.optBoolean("passed")) return true // left in the middle: that one again
         val last = KiriBook.lessons.getOrNull(lastLesson)?.key ?: return true
         if (last !in done) return true
         val p = phrase(last)
@@ -468,12 +482,13 @@ object KiriState {
 
     // A phrase that went wrong so often since its lesson was played last that the lesson is worth playing again; or none.
     @Synchronized
-    fun redo(): Int? = KiriBook.lessons.indices.filter { KiriBook.lessons[it].key in done }.map { it to (obj(j, "phrases").optJSONObject(KiriBook.lessons[it].key)?.optInt("slips") ?: 0) }
+    fun redo(): Int? = KiriWay.within(played, place).map { it to (obj(j, "phrases").optJSONObject(KiriBook.lessons[it].key)?.optInt("slips") ?: 0) }
         .filter { it.second >= OFTEN }.maxByOrNull { it.second }?.first
 
     @Synchronized
     fun begins(lesson: Int) {
         val k = KiriBook.lessons.getOrNull(lesson)?.key ?: return
+        j.put("at", k).put("passed", false)
         if ((obj(j, "phrases").optJSONObject(k)?.optInt("slips") ?: 0) > 0) phraseJson(k).put("slips", 0)
         version++
     }
@@ -490,7 +505,7 @@ object KiriState {
     @Synchronized
     fun pretend(lessons: Int) {
         j.remove("skipped")
-        j.put("done", JSONArray(KiriBook.lessons.take(lessons).map { it.key }))
+        j.put("done", JSONArray(KiriBook.lessons.take(lessons).map { it.key })).put("at", KiriBook.lessons[lessons - 1].key).put("passed", true)
         phraseJson(KiriBook.lessons[0].key).put("slips", OFTEN)
         version++
     }
@@ -624,17 +639,16 @@ object KiriState {
 
     private fun quiet(id: String) = id.trimEnd('?').substringAfter('/', "").toIntOrNull()?.let { it in KiriBook.phrases[id.substringBefore('/')]?.quiet.orEmpty() } == true
 
-    // What of it may come back in that drive: only of lessons played to their end; and in a lesson only what an earlier
-    // one has taught, so that nothing in it is new but its own phrase.
+    // What of it may come back in that drive: only of lessons played to their end, and none behind that place.
     @Synchronized
-    fun tricky(lesson: Int): List<Tricky> = tricky().filter { x ->
+    fun tricky(upTo: Int): List<Tricky> = tricky().filter { x ->
         val of = KiriBook.lessons.indexOfFirst { it.key == x.id.trimEnd('?').substringBefore('/') }
-        knows(of) && (lesson < 0 || of < lesson)
+        knows(of) && of <= upTo
     }
 
-    // The pieces those lessons have explained, as they are written.
+    // The pieces the lessons up to that place have explained, as they are written.
     @Synchronized
-    fun told(): Set<String> = KiriBook.lessons.filter { it.key in done }.flatMap { l -> KiriBook.phrases[l.key]?.parts.orEmpty().map { it.ja } }.toSet()
+    fun told(upTo: Int): Set<String> = KiriWay.within(played, upTo).flatMap { l -> KiriBook.phrases[KiriBook.lessons[l].key]?.parts.orEmpty().map { it.ja } }.toSet()
 
     @Synchronized
     fun left(id: String): Int = obj(j, "tricky").optJSONObject(id)?.optInt("left") ?: 0
@@ -691,12 +705,14 @@ object KiriState {
         if (d.lesson == KiriDrive.SINGS) { // only heard: it says nothing about what is known, or when it is due
         } else if (d.lesson >= 0) {
             val k = KiriBook.lessons[d.lesson].key
-            if (k !in done) {
+            if (k !in done && d.played) {
                 list("done").put(k)
                 j.put("taught", today).put("since", 0)
             }
-            list("skipped").let { a -> (a.length() - 1 downTo 0).forEach { if (a.getString(it) == k) a.remove(it) } }
+            if (d.played) list("skipped").let { a -> (a.length() - 1 downTo 0).forEach { if (a.getString(it) == k) a.remove(it) } }
+            if (k == j.optString("at")) j.put("passed", true)
             j.put("last", k)
+            Log.i(ScouterService.TAG, "kiri: lesson ${d.lesson + 1} ${if (d.played) "played" else "only skipped through"}: ${(d.share * 100).toInt()}% heard, ${d.passedOver} of ${d.bells} questions passed over")
         } else {
             if (d.lesson == KiriDrive.QUIZZES) j.put("quizzed", learned)
             j.put("since", j.optInt("since") + 1)
@@ -791,6 +807,25 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
     private val sits = HashMap<String, ArrayDeque<Pair<String, String>>>()
     private val hard = HashSet<String>()
     private var recapped = false // something from before was explained: said once
+
+    // The last lesson it may ask about, whatever was played: a lesson's own place; a test's or a story's end; else the
+    // place the player is at. before: what a lesson may ask about besides itself.
+    val reach: Int = when {
+        lesson >= 0 -> lesson
+        lesson in TESTS -> placeOf(book.units[TEST - lesson].keys)
+        lesson in STORIES -> placeOf(book.stories[STORY - lesson].keys)
+        else -> KiriState.place
+    }
+    val before get() = if (lesson >= 0) lesson - 1 else reach
+    private fun placeOf(keys: List<String>) = keys.maxOf { k -> book.lessons.indexOfFirst { it.key == k } }
+
+    // What of it was heard, second by second: a lesson that was only skipped through is not a lesson played.
+    private val ears = java.util.BitSet()
+    var passedOver = 0 // questions skipped with Next
+    fun hears(from: Double, to: Double = from) = ears.set(max(from, 0.0).toInt(), max(to, from).toInt() + 1)
+    val bells get() = cues.count { it.text == YOURS }
+    val share get() = max(signOff, 1.0).toInt().let { ears.get(0, it).cardinality().toDouble() / it }
+    val played get() = KiriWay.played(share, bells, passedOver)
     private val known: List<String>
 
     init {
@@ -808,7 +843,7 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
     }
 
     private fun knownNow(): List<String> {
-        val met = if (lesson < 0) KiriState.met() else KiriState.played.map { book.lessons[it].key } - book.lessons[lesson].key // picked from the list, it may be the first one ever
+        val met = if (lesson < 0) KiriState.met(reach) else KiriWay.within(KiriState.played, before).map { book.lessons[it].key } // picked from the list, it may be the first one ever
         val inside = met.mapNotNull { book.phrases.getValue(it).over }
         return met.filter { it !in inside }
     }
@@ -820,8 +855,8 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
         t = 2 * BEAT
         if (!KiriState.today) book.streak[KiriState.streak(withToday = true).toString()]?.let { cat(it) }
         if (KiriPlayer.onward) one("onward")
-        if (lesson >= 0) play(book.lessons[lesson].steps) else if (lesson == QUIZZES) exam(KiriState.met(), "exam")
-        else if (lesson in TESTS) exam(book.units[TEST - lesson].keys.filter { it in KiriState.met() }.ifEmpty { KiriState.met() }, "test") else if (lesson in STORIES) retell(STORY - lesson) else if (lesson == SINGS) concert() else practice()
+        if (lesson >= 0) play(book.lessons[lesson].steps) else if (lesson == QUIZZES) exam(KiriState.met(reach), "exam")
+        else if (lesson in TESTS) exam(book.units[TEST - lesson].keys.filter { it in KiriState.met(reach) }.ifEmpty { KiriState.met(reach) }, "test") else if (lesson in STORIES) retell(STORY - lesson) else if (lesson == SINGS) concert() else practice()
         snap(BEAT)
         scene("off", t, 1.5 * BEAT)
         fx("lift", t, 0.6f)
@@ -995,7 +1030,7 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
     // A piece from an earlier lesson: only when that one was not played (this one was picked from the list), or when it goes
     // a little differently here. Nothing is ever asked that was not told.
     private fun recap(key: String, i: Int) {
-        if (piece(key, i).ja in KiriState.told()) return
+        if (piece(key, i).ja in KiriState.told(before)) return
         scene("walk")
         if (!recapped) one("recap", "$key/$i")
         recapped = true
@@ -1099,7 +1134,7 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
     }
 
     // The lines of a story that were taught: those of the lessons played, and the one of this lesson.
-    private fun upToHere(keys: List<String>) = KiriState.met().let { met -> keys.filter { it in met || lesson >= 0 && it == book.lessons[lesson].key } }
+    private fun upToHere(keys: List<String>) = KiriState.met(reach).let { met -> keys.filter { it in met || lesson >= 0 && it == book.lessons[lesson].key } }
 
     // A whole line: what does it mean? Asked in the same words as everything else.
     private fun happened(key: String) {
@@ -1133,7 +1168,7 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
 
     // A story by itself, as far as it is known: only in Japanese, then what happened, then the song.
     private fun retell(n: Int) {
-        val met = KiriState.met()
+        val met = KiriState.met(reach)
         val keys = book.stories[n].keys.filter { it in met }.ifEmpty { book.stories[n].keys.take(1) }
         scene("walk")
         one("tale_full")
@@ -1153,7 +1188,7 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
     // end all of them once more without a stop. The songs of one part stay in their order: a story stays a story. The parts
     // come in any order, those with something tricky first. On the wheel Next and Back go from song to song.
     private fun concert() {
-        val met = KiriState.met()
+        val met = KiriState.met(reach)
         val keys = book.units.map { u -> u.keys.filter { it in met } }.filter { it.isNotEmpty() }.shuffled(rng)
             .sortedByDescending { u -> u.sumOf { min(KiriState.trouble(phrase(it)), 3) }.toFloat() / u.size }.flatten().take(24)
         val round = generateSequence { keys }.take(ceil(6.0 / keys.size).toInt()).flatten().toList() // a short list goes round again
@@ -1200,7 +1235,7 @@ class KiriDrive(val n: Int, val lesson: Int, val last: Boolean, seed: Long = Sys
     private fun exam(of: List<String>, intro: String) {
         // what is tricky first; a test of a short part also asks for some of the others
         fun List<String>.tricky() = shuffled(rng).sortedByDescending { KiriState.trouble(phrase(it)) }
-        val keys = (of.tricky() + if (intro == "test" && of.size < 5) (KiriState.met() - of.toSet()).tricky().take(5 - of.size) else emptyList()).take(7)
+        val keys = (of.tricky() + if (intro == "test" && of.size < 5) (KiriState.met(reach) - of.toSet()).tricky().take(5 - of.size) else emptyList()).take(7)
         val words = keys.flatMap { k -> phrase(k).askable.map { k to it } }.shuffled(rng).sortedByDescending { (k, i) ->
             KiriState.left(KiriBook.named(k, i)) + KiriState.left(KiriBook.named(k, i) + "?") }.distinctBy { (k, i) -> piece(k, i).ja }.take(3)
         val lines = book.stories.flatMap { it.keys }

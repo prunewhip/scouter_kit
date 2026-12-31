@@ -36,6 +36,8 @@ jobs:
         run: |
           kotlinc app/src/main/kotlin/scouterkit/ssh/KiriSounds.kt tools/kiri_sounds_test.kt -include-runtime -d "$RUNNER_TEMP/t.jar"
           java -jar "$RUNNER_TEMP/t.jar"
+          kotlinc app/src/main/kotlin/scouterkit/ssh/KiriWay.kt tools/kiri_way_test.kt -include-runtime -d "$RUNNER_TEMP/w.jar"
+          java -jar "$RUNNER_TEMP/w.jar"
 
   listen-rules: # what of Listen needs no phone: loud and quiet speech, room for a download, what the memory's notes keep
     runs-on: ubuntu-24.04

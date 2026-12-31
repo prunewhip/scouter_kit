@@ -953,7 +953,7 @@ object KiriPlayer {
         if (h.exam || h.lesson == KiriDrive.SINGS || !end && h.quizAt > 0 && at > h.quizAt - 1 || h.deaf || ear == null || !KiriState.waits || !mayHear(c)) return false
         val line = h.cues.indexOfFirst { it.at >= at - 0.01 }.takeIf { it >= 0 } ?: return false
         val now = h.pending.entries.firstOrNull { (end || at - it.value > 40) && (h.brought[it.key] ?: 0) < 1 }?.key
-        val id = now ?: (if (h.olds < 2 && end) KiriState.tricky(h.lesson).firstOrNull { it.id !in h.brought && it.id !in h.caught && it.id !in h.slipped }?.id else null)
+        val id = now ?: (if (h.olds < 2 && end) KiriState.tricky(h.before).firstOrNull { it.id !in h.brought && it.id !in h.caught && it.id !in h.slipped }?.id else null)
             ?: return false
         h.pending.remove(id)
         h.brought[id] = (h.brought[id] ?: 0) + 1
@@ -1022,6 +1022,7 @@ object KiriPlayer {
         val a = asking ?: return
         val h = drive?.host ?: return
         if (score == null) {
+            h.passedOver++
             if (h.moved.add(a.key)) KiriState.back(a.key)
             if (tries == 0 && tested(a)) h.slipped += named(a).also { KiriState.missed(it) } // not again today
             if (a.piece == null && !h.exam) h.mine.putIfAbsent(a.key, false)
@@ -1052,6 +1053,7 @@ object KiriPlayer {
     private fun home(asked: Boolean = false) {
         val h = drive?.host ?: return
         val at = asking?.let { h.cues[if (asked && !past) it.start else if (past && !asked) min(it.line + 1, h.cues.size - 1) else it.line].at } ?: h.signOff
+        asking?.let { h.hears(min(h.cues[it.line].at, max(at, 0.0)), max(at, 0.0)) } // the gap it was answered in
         past = false
         asking = null
         again = false
@@ -1200,6 +1202,7 @@ object KiriPlayer {
             val d = drive ?: return
             settle()
             if (jump >= 0) return
+            if (d.host == null) d.hears(position)
             if (d.host == null) d.parts.firstOrNull { it > position && it < position + 0.25 }?.let { if (comeback(d, it, false)) return }
             val i = d.cueAt(position)
             if (i == last) return
